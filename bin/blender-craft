@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""blender-craft: run Blender headless for an agent, and show it what it made.
+
+  blender-craft doctor                         where Blender is, its version, the GPU
+  blender-craft run <script.py> [--open f.blend] [--save out.blend] [-- args...]
+  blender-craft look <file|script.py> [...]    render a contact sheet (views, clay, wire, animation)
+  blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
+  blender-craft export <file|script.py> --to out.glb|.fbx|.obj
+  blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
+
+Blender is found from $BLENDER, then `blender` on PATH, then the newest install under
+C:\\Program Files\\Blender Foundation (from WSL). Scripts run with --factory-startup, so no user add-ons
+or preferences change the result, and with the kit (`import craft`) on sys.path.
+"""
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BLENDER_DIR = os.path.join(ROOT, "blender")
+KIT_DIR = os.path.join(ROOT, "kit")
+CACHE = os.environ.get("BLENDER_CRAFT_CACHE", os.path.expanduser("~/.cache/blender-craft"))
+
+# Blender's own chatter that says nothing about the script: dropped from what the agent sees.
+NOISE = re.compile(
+    r"^(\d\d:\d\d\.\d+\s+cycles\s+\|\s+WARNING HIPEW|Fra:\d+|Blender quit|Read blend:|Saved \"|"
+    r"Blender \d+\.\d+.* \(hash|Time: \d|\s*Saving:|Color management:|Info: |"
+    r"\d\d:\d\d\.\d+\s+(gpu|blend|eevee|render|lib)\.)"
+)
+
+
+def fail(msg, code=2):
+    print("blender-craft: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def find_blender():
+    env = os.environ.get("BLENDER")
+    if env:
+        if not os.path.exists(env) and not shutil.which(env):
+            fail(f"$BLENDER is set to {env}, which does not exist")
+        return shutil.which(env) or env
+    on_path = shutil.which("blender")
+    if on_path:
+        return on_path
+    found = glob.glob("/mnt/c/Program Files/Blender Foundation/Blender */blender.exe")
+    if found:
+        def version(p):
+            m = re.search(r"Blender (\d+)\.(\d+)", p)
+            return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        return max(found, key=version)
+    fail("no Blender found: install it, put `blender` on PATH, or set BLENDER=<path to blender>")
+
+
+BLENDER = None
+
+
+def blender():
+    global BLENDER
+    if BLENDER is None:
+        BLENDER = find_blender()
+    return BLENDER
+
+
+def windows_blender():
+    return blender().lower().endswith(".exe") and sys.platform != "win32"
+
+
+def bpath(path):
+    """A path as the Blender process must see it (a Windows path for a Windows Blender run from WSL)."""
+    path = os.path.abspath(path)
+    if not windows_blender():
+        return path
+    r = subprocess.run(["wslpath", "-w", path], capture_output=True, text=True)
+    if r.returncode != 0:
+        fail(f"wslpath failed for {path}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def job(script, spec, open_file=None, quiet=False, log_path=None):
+    """Run one of blender/<script> (or a user script) headless with `spec` as its JSON argument.
+
+    The bootstrap puts the kit on sys.path, opens `open_file` if given, runs the script, and saves to
+    spec["save"] if set. Returns the process's exit code; prints the useful part of the log.
+    """
+    spec = dict(spec)
+    spec.setdefault("cache", bpath(CACHE))
+    spec["kit"] = bpath(KIT_DIR)
+    spec["script"] = bpath(script)
+    args = [blender(), "-b"]
+    args += ["--factory-startup", "--python-exit-code", "1"]
+    if open_file:
+        args.append(bpath(open_file))
+    args += ["-P", bpath(os.path.join(BLENDER_DIR, "bootstrap.py")), "--", json.dumps(spec)]
+    started = time.time()
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace")
+    lines = []
+    for line in proc.stdout:
+        line = line.rstrip("\r\n")
+        lines.append(line)
+        if not quiet and line and not NOISE.match(line):
+            print(line, flush=True)
+    code = proc.wait()
+    if log_path:
+        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+        with open(log_path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    if code != 0 and quiet:
+        print("\n".join(l for l in lines[-60:] if l and not NOISE.match(l)), file=sys.stderr)
+    if code != 0:
+        print(f"blender-craft: Blender exited with {code} after {time.time() - started:.1f}s", file=sys.stderr)
+    return code
+
+
+def split_passthrough(argv):
+    if "--" in argv:
+        i = argv.index("--")
+        return argv[:i], argv[i + 1:]
+    return argv, []
+
+
+def take(argv, flag, default=None, cast=str):
+    """Remove `flag value` from argv and return the value."""
+    if flag in argv:
+        i = argv.index(flag)
+        if i + 1 >= len(argv):
+            fail(f"{flag} needs a value")
+        value = argv[i + 1]
+        del argv[i:i + 2]
+        return cast(value)
+    return default
+
+
+def take_bool(argv, flag):
+    if flag in argv:
+        argv.remove(flag)
+        return True
+    return False
+
+
+def source_spec(target):
+    """How a command gets its scene: open a .blend, import a model file, or build it with a script."""
+    ext = os.path.splitext(target)[1].lower()
+    if not os.path.exists(target):
+        fail(f"{target} does not exist")
+    if ext == ".blend":
+        return {"source": {"kind": "blend"}}, target
+    if ext == ".py":
+        return {"source": {"kind": "script", "path": bpath(target)}}, None
+    if ext in (".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz"):
+        return {"source": {"kind": "import", "path": bpath(target), "ext": ext}}, None
+    fail(f"don't know how to load {target}: use a .blend, a model file or a .py script")
+
+
+# ---------------------------------------------------------------- commands
+
+
+def cmd_doctor(argv):
+    print("blender:", blender())
+    print("windows blender from WSL:", windows_blender())
+    print("cache:", CACHE)
+    print("ffmpeg:", shutil.which("ffmpeg") or "missing (needed for look --video)")
+    with tempfile.TemporaryDirectory(dir=CACHE if os.path.isdir(CACHE) else None) as tmp:
+        probe = os.path.join(tmp, "probe.py")
+        with open(probe, "w") as f:
+            f.write(
+                "import bpy, craft.render\n"
+                "print('version:', bpy.app.version_string)\n"
+                "print('gpu:', craft.render.gpu() or 'none (Cycles runs on the CPU)')\n"
+            )
+        return job(probe, {})
+
+
+def cmd_run(argv):
+    argv, passthrough = split_passthrough(argv)
+    open_file = take(argv, "--open")
+    save = take(argv, "--save")
+    if len(argv) != 1:
+        fail("usage: blender-craft run <script.py> [--open f.blend] [--save out.blend] [-- args...]")
+    script = argv[0]
+    if not os.path.exists(script):
+        fail(f"{script} does not exist")
+    spec = {"argv": passthrough, "user_script": True}
+    if save:
+        spec["save"] = bpath(save)
+    return job(script, spec, open_file=open_file)
+
+
+def default_out(target, kind):
+    name = os.path.splitext(os.path.basename(target))[0]
+    return os.path.join(os.path.dirname(os.path.abspath(target)), ".look", name) if kind == "look" else None
+
+
+def cmd_look(argv):
+    from_args = list(argv)
+    out = take(from_args, "--out")
+    spec = {
+        "views": take(from_args, "--views", "hero,front,side,back,top"),
+        "size": take(from_args, "--size", 1600, int),
+        "engine": take(from_args, "--engine", "eevee"),
+        "samples": take(from_args, "--samples", None, int),
+        "clay": not take_bool(from_args, "--no-clay"),
+        "wire": not take_bool(from_args, "--no-wire"),
+        "own_lights": take_bool(from_args, "--own-lights"),
+        "own_camera": take_bool(from_args, "--own-camera"),
+        "scale_ref": take_bool(from_args, "--scale-ref"),
+        "hdri": take(from_args, "--hdri"),
+        "anim": take(from_args, "--anim"),
+        "frames": take(from_args, "--frames", 8, int),
+        "onion": take_bool(from_args, "--onion"),
+        "video": take_bool(from_args, "--video"),
+        "frame": take(from_args, "--frame", None, int),
+        "collection": take(from_args, "--collection"),
+    }
+    if len(from_args) != 1:
+        fail("usage: blender-craft look <file.blend|model|script.py> [--out dir] [--views hero,front,...] "
+             "[--engine eevee|cycles] [--anim all|<action>] [--video] [--onion] [--own-lights] [--scale-ref]")
+    target = from_args[0]
+    src, open_file = source_spec(target)
+    spec.update(src)
+    out = os.path.abspath(out or default_out(target, "look"))
+    os.makedirs(out, exist_ok=True)
+    spec["out"] = bpath(out)
+    if spec["hdri"]:
+        spec["hdri"] = bpath(spec["hdri"]) if os.path.exists(spec["hdri"]) else spec["hdri"]
+    code = job(os.path.join(BLENDER_DIR, "look.py"), spec, open_file=open_file,
+               log_path=os.path.join(out, "blender.log"))
+    if code == 0 and spec["video"]:
+        code = make_videos(out)
+    if code == 0:
+        print("look:", out)
+        for name in sorted(os.listdir(out)):
+            if name.endswith((".png", ".mp4", ".gif")) and not os.path.isdir(os.path.join(out, name)):
+                print("  " + os.path.join(out, name))
+    return code
+
+
+def make_videos(out):
+    """Turn each frames-<action>/ folder look wrote into an mp4 for a person to watch."""
+    if not shutil.which("ffmpeg"):
+        print("blender-craft: ffmpeg missing, so no video", file=sys.stderr)
+        return 0
+    meta_path = os.path.join(out, "look.json")
+    fps = 24
+    if os.path.exists(meta_path):
+        with open(meta_path) as f:
+            fps = json.load(f).get("fps", 24)
+    for d in sorted(glob.glob(os.path.join(out, "frames-*"))):
+        if not os.path.isdir(d):
+            continue
+        name = os.path.basename(d)[len("frames-"):]
+        mp4 = os.path.join(out, f"anim-{name}.mp4")
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-pattern_type", "glob",
+                            "-i", os.path.join(d, "*.png"), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                            "-pix_fmt", "yuv420p", mp4])
+        if r.returncode != 0:
+            return r.returncode
+    return 0
+
+
+def cmd_inspect(argv):
+    as_json = take_bool(argv, "--json")
+    if len(argv) != 1:
+        fail("usage: blender-craft inspect <file.blend|model|script.py> [--json]")
+    src, open_file = source_spec(argv[0])
+    with tempfile.TemporaryDirectory() as tmp:
+        report = os.path.join(tmp, "inspect.json")
+        spec = dict(src, report=bpath(report))
+        code = job(os.path.join(BLENDER_DIR, "inspect.py"), spec, open_file=open_file, quiet=True)
+        if code != 0:
+            return code
+        with open(report) as f:
+            data = json.load(f)
+    if as_json:
+        print(json.dumps(data, indent=1))
+    else:
+        print(data.get("text", ""))
+    return 1 if data.get("errors") else 0
+
+
+def cmd_export(argv):
+    to = take(argv, "--to")
+    spec = {
+        "to": None,
+        "no_anim": take_bool(argv, "--no-anim"),
+        "selected": take(argv, "--collection"),
+        "keep_modifiers": take_bool(argv, "--keep-modifiers"),
+        "draco": take_bool(argv, "--draco"),
+    }
+    if len(argv) != 1 or not to:
+        fail("usage: blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj "
+             "[--no-anim] [--collection name] [--draco]")
+    src, open_file = source_spec(argv[0])
+    spec.update(src)
+    os.makedirs(os.path.dirname(os.path.abspath(to)), exist_ok=True)
+    spec["to"] = bpath(to)
+    spec["ext"] = os.path.splitext(to)[1].lower()
+    return job(os.path.join(BLENDER_DIR, "export.py"), spec, open_file=open_file)
+
+
+def cmd_asset(argv):
+    sys.path.insert(0, BLENDER_DIR)
+    import polyhaven  # stdlib-only module, shared with nothing in Blender
+    return polyhaven.main(argv, CACHE)
+
+
+COMMANDS = {
+    "doctor": cmd_doctor,
+    "run": cmd_run,
+    "look": cmd_look,
+    "inspect": cmd_inspect,
+    "export": cmd_export,
+    "asset": cmd_asset,
+}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cmd = COMMANDS.get(sys.argv[1])
+    if not cmd:
+        fail(f"unknown command {sys.argv[1]}; one of: {', '.join(COMMANDS)}")
+    os.makedirs(CACHE, exist_ok=True)
+    return cmd(sys.argv[2:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
