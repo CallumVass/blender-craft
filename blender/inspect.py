@@ -8,6 +8,10 @@ errors   things that will break: missing textures, unweighted vertices on a skin
 warnings things worth fixing: unapplied or negative scale, n-gons, flipped normals, duplicate vertices,
          loose geometry, empty material slots, open meshes, unused actions.
 notes    plain information (lowest point, origin outside the bounds); not problems.
+Animation checks (actions[i]["checks"]) pose the scene at every frame of each action and follow object
+origins, a tip on each animated object and every bone tail: pops (a one-frame jump), euler flips (a rotation
+the long way round), loop seams (last frame to first of a cyclic clip), foot sliding (a planted foot that
+moves; a steady speed in one direction is reported as a walk in place) and keys outside the frame range.
 Mesh checks are vectorised with numpy so a 500k-face mesh takes about a second.
 """
 
@@ -286,8 +290,265 @@ def resolves(owner, path):
         return False
 
 
+# ---- animation checks: pose the scene at every frame of an action and look for what a viewer would see
+
+POP_MIN = 0.02        # m: a frame-to-frame jump must be at least this big to be a pop...
+POP_RATIO = 4.0       # ...and this many times the point's median step
+SEAM_MIN = 0.01       # m: last frame -> first frame jump that is worth a warning
+PLANT_HEIGHT = 0.02   # m: within this of its lowest height over the clip, a foot is planted
+SLIDE_SPEED = 0.015   # m/frame: a planted foot moving faster than this slides
+FLIP_DEG = 90.0       # a rotation channel changing more than this in one frame is a flip
+SHOW = 3              # parts named per finding
+
+
+def named(items, fmt):
+    """'a 34 cm, b 12 cm +3 more' from [(name, value)], biggest first."""
+    names = {n for n, _ in items}
+    items = sorted((it for it in items if not (it[0].endswith(">tip") and it[0][:-4] in names)),  # origin says it
+                   key=lambda it: -it[1])
+    text = ", ".join(fmt(n, v) for n, v in items[:SHOW])
+    return text + (f" +{len(items) - SHOW} more" if len(items) > SHOW else "")
+
+
+def check_pops(pos, frames, tracks, stepped):
+    """A frame-to-frame jump much bigger than the point's usual step and than the steps on either side."""
+    steps = np.linalg.norm(np.diff(pos, axis=0), axis=2)  # [frame step, track]
+    found = {}
+    for j, t in enumerate(tracks):
+        st = steps[:, j]
+        med = float(np.median(st))
+        thr = max(POP_MIN, POP_RATIO * med)
+        for i in range(len(st)):
+            if st[i] <= thr or frames[i] in stepped:  # held (CONSTANT) keys jump on purpose
+                continue
+            near = max(st[i - 1] if i > 0 else 0.0, st[i + 1] if i + 1 < len(st) else 0.0)
+            if st[i] > 2.5 * near:
+                found.setdefault(i, []).append((t.label, float(st[i]), med))
+    return [{"frames": [int(frames[i]), int(frames[i + 1])],
+             "parts": [{"part": n, "cm": round(v * 100, 1)} for n, v, _ in found[i]],
+             "typical_step_cm": round(max(m for _, _, m in found[i]) * 100, 2)} for i in sorted(found)]
+
+
+def check_flips(act, frames):
+    """Two ways a rotation channel spins the long way round: it changes more than 90 degrees in one frame,
+    or two neighbouring keys differ by more than 180 degrees although the short way is under 90 (170 then
+    -170: a 340 degree spin where 20 was meant). A full turn on purpose (0 to 360) is not reported."""
+    out = []
+    fcs = [fc for _, fc in anim_util.channels(act)]
+    for _, fc in anim_util.channels(act):
+        if anim_util.split_path(fc.data_path)[1].split(".")[-1] not in anim_util.ROTATION_PROPS:
+            continue
+        label = anim_util.channel_label(fc, fcs)
+        found = []
+        kps = sorted(fc.keyframe_points, key=lambda k: k.co.x)
+        for a, b in zip(kps[:-1], kps[1:]):
+            d = abs(math.degrees(b.co.y - a.co.y))
+            short = min(d % 360, 360 - d % 360)
+            if d > 180 and 1 < short < 90:
+                found.append({"channel": label, "frames": [round(a.co.x), round(b.co.x)], "kind": "keys",
+                              "from_deg": round(math.degrees(a.co.y), 1), "to_deg": round(math.degrees(b.co.y), 1),
+                              "long_deg": round(d, 1), "short_deg": round(short, 1)})
+        v = np.degrees(anim_util.eval_curve(fc, frames))
+        for i in np.nonzero(np.abs(np.diff(v)) > FLIP_DEG)[0]:
+            if not any(f["frames"][0] <= frames[i] < f["frames"][1] for f in found):  # already said by its keys
+                found.append({"channel": label, "frames": [int(frames[i]), int(frames[i + 1])], "kind": "per_frame",
+                              "from_deg": round(float(v[i]), 1), "to_deg": round(float(v[i + 1]), 1)})
+        out += found
+    return out
+
+
+def check_seam(pos, tracks, frames, act):
+    """Playback goes from the last frame straight back to the first: that step should look like any other.
+    `pos` has one extra sample (frame_end + 1) when the action has Cycles modifiers."""
+    cycles = anim_util.has_cycles(act)
+    last = len(pos) - (2 if cycles else 1)
+    lo, hi = int(frames[0]), int(frames[last])
+    jumps, dups, off = [], [], []
+    for j, t in enumerate(tracks):
+        p = pos[:, j]
+        wrap = float(np.linalg.norm(p[last] - p[0]))
+        s0 = float(np.linalg.norm(p[1] - p[0]))
+        s1 = float(np.linalg.norm(p[last] - p[last - 1]))
+        if wrap > SEAM_MIN and wrap > 3 * max(s0, s1, 0.003):
+            jumps.append((t.label, wrap))
+        elif min(s0, s1) > 0.005 and wrap < 0.1 * min(s0, s1):
+            dups.append(t.label)
+        if cycles:
+            d = float(np.linalg.norm(p[-1] - p[0]))
+            if d > SEAM_MIN:
+                off.append((t.label, d))
+    out = []
+    if jumps:
+        out.append({"kind": "jump", "frames": [hi, lo],
+                    "parts": [{"part": n, "cm": round(v * 100, 1)} for n, v in sorted(jumps, key=lambda it: -it[1])]})
+    if dups:
+        out.append({"kind": "duplicate", "frames": [hi, lo], "parts": dups})
+    if off:
+        out.append({"kind": "cycle", "frames": [hi + 1, lo],
+                    "parts": [{"part": n, "cm": round(v * 100, 1)} for n, v in sorted(off, key=lambda it: -it[1])]})
+    return out
+
+
+def check_slide(pos, frames, tracks, fps, cyclic=False):
+    """Planted = within PLANT_HEIGHT of the point's lowest height over the clip. A planted foot that moves
+    sideways slides, unless it moves smoothly at one steady speed in one direction every time it plants:
+    that is a walk in place (the ground moves instead of the character). Measured in world space."""
+    sliding, treadmill = [], []
+    for j, t in enumerate(tracks):
+        if not anim_util.is_foot(t) or len(pos) < 3:
+            continue
+        p, fr = pos[:, j], np.array(frames)
+        planted = p[:, 2] - p[:, 2].min() < PLANT_HEIGHT
+        if cyclic and planted.any() and not planted.all():
+            # start at the beginning of a plant so one that straddles the loop point stays in one piece
+            start = next(i for i in range(len(p)) if planted[i] and not planted[i - 1])
+            p, fr = np.roll(p, -start, axis=0), np.roll(fr, -start)
+            p, fr = np.concatenate([p, p[:1]]), np.concatenate([fr, fr[:1]])
+            planted = np.concatenate([np.roll(planted, -start), [planted[start]]])
+        low = p[:, 2].min()
+        hits = np.nonzero(planted)[0]
+        for a, b in zip(hits[:-1], hits[1:]):  # one stance whose middle rides a little higher: bridge it
+            if 1 < b - a <= 8 and (p[a:b, 2] - low < 2 * PLANT_HEIGHT).all():
+                planted[a:b] = True
+        h = p[1:, :2] - p[:-1, :2]
+        speed = np.linalg.norm(h, axis=1)
+        idx = np.nonzero(planted[:-1] & planted[1:])[0]  # steps where the foot stays planted
+        runs, cur = [], []
+        for i in idx:
+            if cur and i != cur[-1] + 1:
+                runs.append(cur)
+                cur = []
+            cur.append(i)
+        if cur:
+            runs.append(cur)
+        runs = [r for r in runs if speed[r].max() > SLIDE_SPEED]  # only the plants that move
+        if not runs:
+            continue
+        means = [float(speed[r].mean()) for r in runs]
+        dirs = [h[r].sum(0) / (np.linalg.norm(h[r].sum(0)) or 1) for r in runs]
+        steady = all(float(speed[r].std()) < 0.25 * float(speed[r].mean()) for r in runs if len(r) > 1)
+        same_way = all(float(d @ dirs[0]) > 0.9 for d in dirs)
+        same_speed = max(means) < 1.3 * min(means)
+        every = np.concatenate([speed[r] for r in runs])
+        mean = float(every.mean())
+        info = {"part": t.label, "cm_per_frame": round(mean * 100, 2), "m_per_s": round(mean * fps, 3),
+                "min_cm_per_frame": round(float(every.min()) * 100, 2),
+                "max_cm_per_frame": round(float(every.max()) * 100, 2),
+                "direction": [round(float(x), 2) for x in np.mean(dirs, axis=0)],
+                "planted_runs": [[int(fr[r[0]]), int(fr[r[-1] + 1])] for r in runs]}
+        (treadmill if steady and same_way and same_speed else sliding).append(info)
+    return sliding, treadmill
+
+
+def check_outside(act, labelled):
+    """Keys beyond the frame range the action is limited to (except a loop's deliberate closing key)."""
+    if not act.use_frame_range:
+        return []
+    lo, hi = act.frame_start, act.frame_end
+    out = []
+    for label, fc in labelled:
+        kps = fc.keyframe_points
+        first = min(kps, key=lambda k: k.co.x) if len(kps) else None
+        # a loop's closing key (the first key one period on) is deliberate, so it is not reported
+        far = [kp.co.x for kp in kps
+               if (kp.co.x < lo - 1e-3 or kp.co.x > hi + 1e-3)
+               and not (act.use_cyclic and abs(kp.co.x - (first.co.x + hi + 1 - lo)) < 1e-3)]
+        if far:
+            out.append({"channel": label, "frames": [round(f, 1) for f in far]})
+    return out
+
+
+def anim_checks(act, targets, fps):
+    """Run every animation check on one action; returns the dict stored as actions[i]["checks"]."""
+    lo, hi = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
+    cycles = anim_util.has_cycles(act)
+    cyc = bool(act.use_cyclic or cycles)
+    frames = list(range(lo, hi + 1 + (1 if cycles else 0)))
+    chans = anim_util.channels(act)
+    fcs = [fc for _, fc in chans]
+    owners = {slot.identifier for slot, _ in chans if slot is not None}
+    labelled = [(anim_util.channel_label(fc, fcs, slot.identifier[2:] if len(owners) > 1 and slot else None), fc)
+                for slot, fc in chans]
+    checks = {"frames": [lo, hi], "sampled": len(frames)}
+    outside = check_outside(act, labelled)
+    if outside:
+        checks["keys_outside_range"] = outside
+    flips = check_flips(act, frames)
+    if flips:
+        checks["euler_flips"] = flips
+    tracks = anim_util.candidate_tracks(act, targets)
+    checks["tracked"] = len(tracks)
+    if tracks and len(frames) >= 3:
+        with anim_util.ActionPreview(act):
+            pos = anim_util.sample_tracks(tracks, frames)
+        n = hi - lo + 1
+        main = frames[:n]
+        pops = check_pops(pos[:n], main, tracks, anim_util.stepped_frames(act))
+        if pops:
+            checks["pops"] = pops
+        if cyc:
+            seam = check_seam(pos, tracks, frames, act)
+            if seam:
+                checks["seam"] = seam
+        slide, tread = check_slide(pos[:n], main, tracks, fps, cyc)
+        if slide:
+            checks["foot_slide"] = slide
+        if tread:
+            checks["walk_in_place"] = tread
+    return checks
+
+
+def report_checks(name, c):
+    """Turn a checks dict into warnings and notes: short sentences an agent can act on."""
+    pre = f"action {name}: "
+    for p in c.get("pops", [])[:4]:
+        warns.append(pre + f"pop at f{p['frames'][0]}->f{p['frames'][1]}: "
+                     + named([(x["part"], x["cm"]) for x in p["parts"]], lambda n, v: f"{n} jumps {v:g} cm")
+                     + f" (typical step {p['typical_step_cm']:g} cm)")
+    if len(c.get("pops", [])) > 4:
+        warns.append(pre + f"{len(c['pops']) - 4} more pops")
+    for f in c.get("euler_flips", [])[:4]:
+        if f["kind"] == "keys":
+            warns.append(pre + f"euler flip: {f['channel']} keys go {f['from_deg']:g} -> {f['to_deg']:g} deg "
+                         f"(f{f['frames'][0]} to f{f['frames'][1]}): a {f['long_deg']:g} deg spin where "
+                         f"{f['short_deg']:g} was probably meant; key the nearer angle (or ignore if it is a spin)")
+        else:
+            warns.append(pre + f"euler flip: {f['channel']} changes {abs(f['to_deg'] - f['from_deg']):g} deg in one "
+                         f"frame (f{f['frames'][0]} {f['from_deg']:g} -> f{f['frames'][1]} {f['to_deg']:g})")
+    for s in c.get("seam", []):
+        a, b = s["frames"]
+        if s["kind"] == "jump":
+            warns.append(pre + "seam: " + named([(x["part"], x["cm"]) for x in s["parts"]],
+                                                lambda n, v: f"{n} jumps {v:g} cm")
+                         + f" from last frame (f{a}) to first (f{b}) when it loops")
+        elif s["kind"] == "duplicate":
+            warns.append(pre + f"seam: {', '.join(s['parts'][:SHOW])} don't move from f{a} to f{b} though they move "
+                         "before and after: the last frame repeats the first (a hitch every loop)")
+        else:
+            warns.append(pre + "seam: " + named([(x["part"], x["cm"]) for x in s["parts"]],
+                                                lambda n, v: f"{n} is {v:g} cm off")
+                         + f" at f{a} vs f{b} (the Cycles period doesn't match the frame range)")
+    for s in c.get("foot_slide", []):
+        warns.append(pre + f"foot slide: {s['part']} moves {s['min_cm_per_frame']:g}-{s['max_cm_per_frame']:g} "
+                     f"cm/frame (mean {s['cm_per_frame']:g} = {s['m_per_s']:g} m/s) while planted, "
+                     + ", ".join(f"f{a}-{b}" for a, b in s["planted_runs"][:4])
+                     + ", world space: not steady, so it slides against the ground at any constant move speed")
+    for t in c.get("walk_in_place", []):
+        notes.append(pre + f"walk in place: planted {t['part']} moves {t['cm_per_frame']:g} cm/frame = "
+                     f"{t['m_per_s']:g} m/s in world space at a steady speed (right for an in-place walk; a "
+                     f"character that travels should move {t['m_per_s']:g} m/s the other way)")
+    groups = {}
+    for o in c.get("keys_outside_range", []):
+        groups.setdefault(tuple(o["frames"][:4]), []).append(o["channel"])
+    for frames, chans in list(groups.items())[:3]:
+        notes.append(pre + "keys outside the frame range (" + ", ".join(f"f{f:g}" for f in frames) + ") on "
+                     + ", ".join(chans[:SHOW]) + (f" +{len(chans) - SHOW} more" if len(chans) > SHOW else "")
+                     + ": ignored by playback and export")
+
+
 def inspect_actions():
     out = []
+    fps = bpy.context.scene.render.fps / (bpy.context.scene.render.fps_base or 1)
     for act in bpy.data.actions:
         fcs = anim_util.fcurves_of(act)
         targets = anim_util.action_targets(act)
@@ -330,6 +591,9 @@ def inspect_actions():
         if broken:
             errors.append(f"action {act.name}: {broken} F-curve(s) target bones or properties that "
                           f"don't exist on {', '.join(o.name for o in owners)}")
+        if fcs and targets:
+            d["checks"] = anim_checks(act, targets, fps)
+            report_checks(act.name, d["checks"])
         out.append(d)
     return out
 
@@ -439,6 +703,12 @@ def build_text(sc_info, objects, actions, images):
         lines.append(f"action {a['name']}  frames {a['frame_range'][0]:g}-{a['frame_range'][1]:g}  "
                      f"{a['fcurves']} fcurves {a['keyframes']} keys  slots:{len(a['slots'])}  on:{who}"
                      + ("  " + " ".join(extra) if extra else ""))
+        c = a.get("checks")
+        if c:
+            bad = [k for k in ("pops", "euler_flips", "seam", "foot_slide", "keys_outside_range") if c.get(k)]
+            lines.append(f"  checks: {c['sampled']} frames, {c['tracked']} points followed: "
+                         + ("all clear" if not bad else "see " + ", ".join(bad))
+                         + (" (walk in place)" if c.get("walk_in_place") else ""))
     for im in images:
         lines.append(f"image {im['name']}  {im['size'][0]}x{im['size'][1]}  "
                      + ("packed" if im["packed"] else "external" if im["exists"] else "MISSING"))
