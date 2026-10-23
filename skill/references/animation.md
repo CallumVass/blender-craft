@@ -36,6 +36,27 @@ Keep one interpolation per curve where you can. Mixing (SINE on one key, BEZIER 
 channel) makes the glTF exporter bake the clip to a key per frame: it still plays, but the file is bigger and
 the curve can't be edited in the engine.
 
+## Smooth, not choppy
+
+What reads as "choppy" is almost always one of these, and each shows in `look --curves` or `inspect`:
+
+| Cause | How it shows | Fix |
+| --- | --- | --- |
+| Easing on the wrong key (a key's interpolation shapes the motion *after* it) | constant-speed rise, then a snap at the top | `anim.jump()` for arcs; `interp={frame: ("QUAD", "EASE_OUT")}` on the key you leave |
+| A big change in one frame (squash 1.0 -> 1.25, a pose that teleports) | a vertical step in a curve; `inspect` pop | spread it over 2-3 frames; start the stretch before the take-off |
+| Two things peaking on the same frame (stretch and full-speed lift-off) | a spike on whatever hangs off it | offset them a frame or two |
+| Hand-keyed secondary motion every frame | zig-zag curves | `anim.jiggle()` with its defaults (soft limit, smoothing) |
+| A spring flung round its joint | a part spinning 360°; Euler flip in `inspect` | `jiggle(limit=...)`, more damping |
+| Euler angles wrapping | a 360° jump in a rotation curve | quaternions for free rotation, or keep keyed angles continuous |
+| A loop that shows its seam frame twice | a hitch once per loop | `anim.loop()` (the closing key sits one period on and isn't played) |
+| Fast motion at 24 fps with no blur | strobing in the film | `reel` turns motion blur on (or `render.motion_blur()`) |
+| FK legs on a walk | feet skating in the trails; `inspect` foot slide | IK legs with foot targets that stay planted |
+
+Handles: Blender's default `AUTO_CLAMPED` never overshoots between keys, which is what you want almost always;
+`VECTOR` makes corners (use only for a hard impact). Keep 24 fps and add in-betweens or blur rather than
+raising the frame rate. Smoothing filters flatten deliberate peaks, so they're for simulated or baked curves,
+not hand-keyed ones.
+
 ## Loops
 
 Key the cycle from frame 1 to the frame before it repeats, then `anim.loop(obj, period=N)` copies the first key

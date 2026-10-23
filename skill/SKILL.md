@@ -19,8 +19,9 @@ the source of truth: re-run it rather than editing a saved `.blend` by hand, so 
 ```sh
 blender-craft doctor                          # Blender, GPU, ffmpeg
 blender-craft run build.py [--save out.blend] [-- args]
-blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--video] [--engine cycles] [--scale-ref]
-blender-craft inspect build.py|file           # scale, normals, n-gons, UVs, weights, actions; exit 1 on errors
+blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref]
+blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
+blender-craft reel build.py --to out.mp4      # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
 blender-craft asset search <words> [--type textures|hdris|models];  blender-craft asset get <id>   # Poly Haven, CC0
 blender-craft live build.py                   # code for the Blender MCP to run it in the open Blender
@@ -87,15 +88,28 @@ export, `look` it (it renders to `.look/<name>-glb/`) and compare with the sourc
 
 ## Animation
 
-- One clip per action: `anim.clip(obj, "walk", end=32)` and then `anim.key(...)`. Several clips can sit on one
-  object or rig, and each exports as its own animation. Loops: key the cycle, then `anim.loop(obj)`.
-- Use the principles that make motion read (`references/animation.md`): anticipation before big moves,
-  overshoot and settle (`interp="BACK"`), slow in and out at extremes, offset timing between parts
-  (follow-through), arcs not straight lines, holds of 4-8 frames on key poses.
-- Rigid parts (robots, props, toys, low-poly units) use `rig.attach()`; deforming bodies use `rig.skin()`, which
-  returns the count of unweighted vertices: it must be 0.
-- `look --anim all --onion` gives a filmstrip and an onion skin per clip; `--video` also writes an mp4 for the
-  person. Bake constraints and IK with `anim.bake()` before exporting.
+Motion is judged like form: block the key poses, `look`, then fix spacing and timing, then add secondary
+motion. Read `references/animation.md` before animating anything.
+
+- One clip per action: `anim.clip(obj, "walk", end=32)`, then keys. Several clips can sit on one object or rig;
+  each exports as its own animation. Loops: key the cycle, then `anim.loop(obj)`.
+- **Poses first, few keys.** Key the extremes and the breakdowns between them, and let Bezier do the rest.
+  A key's interpolation shapes the motion *leaving* it, so easing set on the wrong key makes a snap. Anything
+  airborne uses `anim.jump()` (gravity's curve: slow at the top, fast at the ground).
+- **Nothing big changes in one frame** except an impact. Spread squash and stretch over 2-3 frames
+  (`anim.squash`), extend before take-off rather than on it, arrive with `anim.settle` (overshoot and back).
+- **Secondary motion is simulated, not hand-keyed:** `anim.jiggle()` for antennas, tails, ears, hair and
+  hanging things (run it last); `anim.shift()` to delay a part 2-4 frames for overlap.
+- Rigid parts use `rig.attach()`; deforming bodies `rig.skin()` (unweighted vertices must be 0). Planted feet
+  need IK on the legs and foot targets, not FK rotations, or they slide. Bake constraints with `anim.bake()`.
+- **Look at motion three ways:** `look --anim all --onion` (poses and spacing; pick the frames that matter
+  with `--frames`), `--trails` (a dot per frame on the moving parts: arcs, and spacing that bunches at
+  extremes and spreads in the middle), `--curves` (every channel over time: easing, overshoot, holds,
+  spikes, loop seams). Then `inspect`, which flags pops, Euler flips, loop seams and sliding feet. A spike
+  or corner in a curve is what a viewer sees as choppy: fix it before showing anyone.
+- **Show the person a film:** `blender-craft reel build.py --to out.mp4` (motion blur on, the clip looped,
+  the camera drifting). On WSL copy it to the Windows side before opening: playing straight off the WSL
+  share can stutter by itself.
 
 ## Live in the person's Blender (Blender MCP)
 

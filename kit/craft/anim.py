@@ -257,7 +257,7 @@ def settle(target, path, frame, value, before=None, overshoot=0.15, frames=(3, 4
 
 
 def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravity=0.0, loop=None,
-           substeps=4, strength=1.0):
+           substeps=4, strength=1.0, limit=60.0, smooth=1.0):
     """Secondary motion for hanging and springy parts (tails, antennas, ears, hair, cloth flaps, a
     lantern on a hook, a feather): simulate each bone's tip as a damped spring that follows where the
     rest of the animation puts it, and key the result onto the bones' rotations.
@@ -265,7 +265,11 @@ def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravi
     `bones` is a chain, parent first (["tail.1", "tail.2", "tail.3"]), or several chains as a list of
     lists. Any keys already on those bones are the target the spring follows. `stiffness` (higher =
     snappier, tighter), `damping` (higher = less wobble), `gravity` (m/s^2 downward pull, 0 = none;
-    9.8 makes things droop and sway), `strength` (0-1, how much of the simulated lag to keep).
+    9.8 makes things droop and sway), `strength` (0-1, how much of the simulated lag to keep),
+    `limit` (degrees a bone may swing away from where the animation puts it: without a limit a sudden
+    move, like a take-off, can fling a part right round its joint), `smooth` (frames of Gaussian
+    smoothing on the result: when the body moves farther in a frame than the part is long, a spring
+    sampled once a frame twitches; about 1 frame removes that and keeps the swing).
     For a loop (default: when the clip is cyclic) the spring is run three cycles and the last one kept,
     so it joins seamlessly. Run it last, after everything else is keyed.
     """
@@ -303,7 +307,10 @@ def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravi
     cycles = 3 if loop else 1
     dt = 1.0 / fps / substeps
     state = {n: None for n in names}
+    last = {n: None for n in names}  # the previous frame's (head, target tip), to move them smoothly
     result = {n: [None] * len(frames) for n in names}
+    lim = math.radians(limit)
+    soft = lim * 0.5
     for cyc in range(cycles):
         for i in range(len(frames)):
             W = world[i]
@@ -317,13 +324,37 @@ def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravi
                     tip_t = W @ (target_m @ Vector((0, length, 0)))
                     if state[n] is None:
                         state[n] = [tip_t.copy(), Vector((0, 0, 0))]
+                        last[n] = (head.copy(), tip_t.copy())
                     p, v = state[n]
-                    for _ in range(substeps):
-                        acc = (tip_t - p) * stiffness - v * damping + Vector((0, 0, -gravity))
+                    head0, tip0 = last[n]
+                    for k in range(substeps):
+                        # The joint and the target move through the frame, not in one jump at its end:
+                        # a per-frame jump would kick the spring every frame (a jittery chain).
+                        u = (k + 1) / substeps
+                        h = head0.lerp(head, u)
+                        t = tip0.lerp(tip_t, u)
+                        # Measure the bone as it is now: it inherits squash and stretch from its parents,
+                        # and holding it to its rest length would yank the tip on every squash.
+                        length = (t - h).length
+                        want = (t - h).normalized()
+                        got = (p - h).normalized()
+                        angle = got.angle(want, 0.0)
+                        # Past half the limit the spring stiffens smoothly, so a part eases up to its
+                        # limit instead of slamming into a wall (which shows as a corner in its curve).
+                        k_eff = stiffness * (1 + 3 * max(0.0, (angle - soft) / (lim - soft)) ** 2)
+                        acc = (t - p) * k_eff - v * damping + Vector((0, 0, -gravity))
                         v = v + acc * dt
                         p = p + v * dt
-                        p = head + (p - head).normalized() * length
+                        p = h + (p - h).normalized() * length
+                        got = (p - h).normalized()
+                        if got.angle(want, 0.0) > lim:  # a backstop only; the soft limit does the work
+                            axis = want.cross(got)
+                            if axis.length > 1e-9:
+                                got = Quaternion(axis.normalized(), lim) @ want
+                                p = h + got * length
+                                v = v - got * v.dot(got)
                     state[n] = [p, v]
+                    last[n] = (head.copy(), tip_t.copy())
                     # The rotation that turns the target's direction into the simulated one, in bone space.
                     local = (W @ target_m).inverted() @ p
                     lag = Vector((0, 1, 0)).rotation_difference(local.normalized())
@@ -333,20 +364,49 @@ def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravi
                     if cyc == cycles - 1:
                         result[n][i] = basis
 
-    # 3. Key the rotations (Euler, kept continuous so nothing flips).
+    # 2b. Smooth each bone's rotations over time (wrapping round for a loop), in quaternion space.
+    if smooth > 0:
+        radius = max(1, int(math.ceil(smooth * 3)))
+        weights = [math.exp(-0.5 * (j / smooth) ** 2) for j in range(-radius, radius + 1)]
+        count = len(frames)
+        for n in names:
+            qs = [m.to_quaternion() for m in result[n]]
+            for i in range(1, count):  # one hemisphere, so averaging doesn't cancel q against -q
+                if qs[i - 1].dot(qs[i]) < 0:
+                    qs[i].negate()
+            out = []
+            for i in range(count):
+                acc = [0.0, 0.0, 0.0, 0.0]
+                for j, w in zip(range(-radius, radius + 1), weights):
+                    k = (i + j) % count if loop else min(count - 1, max(0, i + j))
+                    q = qs[k]
+                    if q.dot(qs[i]) < 0:
+                        q = -q
+                    for c in range(4):
+                        acc[c] += q[c] * w
+                out.append(Quaternion(acc).normalized())
+            locs = [m.to_translation() for m in result[n]]
+            result[n] = [Matrix.Translation(t) @ q.to_matrix().to_4x4() for t, q in zip(locs, out)]
+
+    # 3. Key the rotations as quaternions: a spring can swing any way, and Euler angles keyed frame by
+    # frame wrap by 360 degrees somewhere (a flip). Each quaternion keeps the sign nearest the last.
     for n in names:
         pb = pbs[n]
-        pb.rotation_mode = "XYZ"
+        pb.rotation_mode = "QUATERNION"
         prev = None
         for f, basis in zip(frames, result[n]):
-            e = basis.to_euler("XYZ", prev) if prev is not None else basis.to_euler("XYZ")
-            prev = e
-            pb.rotation_euler = e
-            pb.keyframe_insert("rotation_euler", frame=f)
+            q = basis.to_quaternion()
+            if prev is not None and prev.dot(q) < 0:
+                q.negate()
+            prev = q
+            pb.rotation_quaternion = q
+            pb.keyframe_insert("rotation_quaternion", frame=f)
         if loop:  # close the seam: one period on, the pose is the first frame's again
-            for fc in _curves_of(pb, "rotation_euler"):
-                first = fc.evaluate(lo)
-                fc.keyframe_points.insert(hi + 1, first)
+            first = Quaternion(fc.evaluate(lo) for fc in sorted(_curves_of(pb, "rotation_quaternion"),
+                                                                 key=lambda c: c.array_index))
+            sign = -1.0 if prev.dot(first) < 0 else 1.0
+            for fc in _curves_of(pb, "rotation_quaternion"):
+                fc.keyframe_points.insert(hi + 1, fc.evaluate(lo) * sign)
                 if not any(m.type == "CYCLES" for m in fc.modifiers):
                     fc.modifiers.new("CYCLES")
                 fc.update()

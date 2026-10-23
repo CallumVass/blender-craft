@@ -73,8 +73,10 @@ anim.key(pb["body"], "location", {1: (0, 0, 0), 7: (0, 0, 0), 22: (0, 0, 0)})
 anim.jump(pb["body"], takeoff=9, land=21, height=0.42, index=1)
 # Squash and stretch change over two or three frames, never in one jump, and peak where the force is:
 # deepest crouch just before take-off, longest stretch just after, a stretch falling into the impact.
-anim.squash(pb["body"], {1: 1.0, 5: 0.8, 7: 0.72, 9: 1.0, 10: 1.22, 13: 1.06, 15: 0.98, 18: 1.05, 20: 1.14,
-                         21: 1.0, 23: 0.72, 26: 1.07, 28: 0.98}, axis="Y")
+# The push-off stretch starts on the ground (legs extend before the feet leave), so the take-off isn't
+# a stretch and a full-speed rise in the same frame.
+anim.squash(pb["body"], {1: 1.0, 5: 0.8, 7: 0.72, 8: 0.9, 9: 1.12, 10: 1.2, 13: 1.06, 15: 0.98, 18: 1.05,
+                         20: 1.12, 21: 1.0, 23: 0.74, 26: 1.06, 28: 0.98}, axis="Y")
 # Lean back into the crouch, forward out of it, and tip back on landing.
 anim.key(pb["body"], "rotation_euler", {1: (0, 0, 0), 7: (-6, 0, 0), 11: (5, 0, 0), 16: (0, 0, 0),
                                         23: (-4, 0, 0), 27: (1, 0, 0)})
