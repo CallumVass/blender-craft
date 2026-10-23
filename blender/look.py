@@ -786,7 +786,7 @@ MAX_PANELS = 24
 
 
 def fmt(v):
-    s = f"{v:.3g}"
+    s = f"{0.0 if abs(v) < 1e-3 else v:.3g}"
     return "0" if s in ("-0", "0") else s
 
 
@@ -849,7 +849,26 @@ def make_curves(name, action, lo, hi, files, info):
     cyclic = bool(action.use_cyclic or anim_util.has_cycles(action))
     frames = np.arange(lo, hi + (2 if cyclic else 1))
     items, static = [], 0
+    quats = {}  # a quaternion's four components mean nothing alone: one panel, degrees from the first frame
     for slot, fc in chans:
+        group = anim_util.quat_key(slot, fc)
+        if group is not None:
+            quats.setdefault(group, {})[fc.array_index] = fc
+    for (ident, bone, prop), comps in quats.items():
+        ang = anim_util.degrees_from_first(comps, frames)
+        rng = float(ang.max() - ang.min())
+        if rng < 0.01:
+            static += 1
+            continue
+        kf = sorted({round(kp.co.x) for fc in comps.values() for kp in fc.keyframe_points
+                     if frames[0] <= kp.co.x <= frames[-1]})
+        at_keys = anim_util.degrees_from_first(comps, [frames[0]] + kf)[1:] if kf else []
+        label = (f"{ident[2:]}:" if len(owners) > 1 and ident else "") + (f"{bone}." if bone else "") + prop
+        items.append({"score": rng, "label": label, "unit": f"DEG FROM F{lo}", "vals": ang, "idx": 0,
+                      "keys": list(zip(kf, at_keys))})
+    for slot, fc in chans:
+        if anim_util.quat_key(slot, fc) is not None:
+            continue
         mult, unit = anim_util.display_unit(fc.data_path)
         vals = anim_util.eval_curve(fc, frames) * mult
         rng = float(vals.max() - vals.min())
@@ -861,7 +880,8 @@ def make_curves(name, action, lo, hi, files, info):
         keys = [(kp.co.x, kp.co.y * mult) for kp in fc.keyframe_points]
         items.append({"score": score, "label": anim_util.channel_label(fc, fcs, owner), "unit": unit,
                       "vals": vals, "keys": keys, "idx": fc.array_index})
-    shown = sorted(sorted(items, key=lambda it: -it["score"])[:MAX_PANELS], key=lambda it: items.index(it))
+    top = sorted(range(len(items)), key=lambda i: -items[i]["score"])[:MAX_PANELS]
+    shown = [items[i] for i in sorted(top)]
     omitted = len(items) - len(shown)
     if not shown:
         say(f"action {name}: no channel changes, no curves image")
