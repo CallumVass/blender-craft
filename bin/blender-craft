@@ -7,6 +7,8 @@
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
+  blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles]
+                                               a film for a person to watch: studio, slow orbit, looped
   blender-craft live <script.py>               print code that runs the script in an open Blender (Blender MCP)
 
 Blender is found from $BLENDER, then `blender` on PATH, then the newest install under
@@ -322,6 +324,36 @@ def cmd_asset(argv):
     return polyhaven.main(argv, CACHE)
 
 
+def cmd_reel(argv):
+    to = take(argv, "--to")
+    loops = take(argv, "--loops", 3, int)
+    size = take(argv, "--size", "1280x720")
+    engine = take(argv, "--engine", "eevee")
+    if len(argv) != 1 or not to or not os.path.exists(argv[0]):
+        fail(HELP["reel"])
+    if not shutil.which("ffmpeg"):
+        fail("reel needs ffmpeg")
+    w, h = (int(v) for v in size.lower().split("x"))
+    to = os.path.abspath(to)
+    os.makedirs(os.path.dirname(to), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        stem = os.path.join(tmp, "reel")
+        code = job(os.path.join(BLENDER_DIR, "reel.py"),
+                   {"argv": [bpath(argv[0]), bpath(stem), str(loops), str(w), str(h), engine],
+                    "user_script": True}, quiet=True)
+        if code != 0:
+            return code
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "24", "-i",
+                            os.path.join(stem + "_frames", "%04d.png"), "-c:v", "libx264", "-crf", "18",
+                            "-pix_fmt", "yuv420p", to])
+        if r.returncode != 0:
+            return r.returncode
+    print("reel:", to)
+    if windows_blender():
+        print("  on Windows:", bpath(to))
+    return 0
+
+
 def cmd_live(argv):
     """Print Python for the Blender MCP's execute_blender_code: it runs the script in the person's open
     Blender with the kit on sys.path, so they watch the same build the headless runs make."""
@@ -350,10 +382,15 @@ COMMANDS = {
     "export": cmd_export,
     "asset": cmd_asset,
     "live": cmd_live,
+    "reel": cmd_reel,
 }
 
 
 HELP = {
+    "reel": """blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles]
+  A film for a person to watch: studio light, a camera drifting slowly round the subject, the whole
+  motion kept in frame, the longest clip looped --loops times. For judging motion yourself, use
+  look --anim instead (filmstrips you can read).""",
     "look": """blender-craft look <file.blend|model|script.py> [options]
   Renders into .look/<name>/ beside the target (chest.py -> chest, chest.glb -> chest-glb) and prints the files.
   --views hero,front,side,back,top   which views (hero: 3/4 front-left, side: from +X, back: 3/4 back, top: high)

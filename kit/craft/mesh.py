@@ -73,6 +73,28 @@ def sphere(name, radius=0.5, segments=32, rings=16, at=(0, 0, 0), base=False, ma
     return _obj(name, bm, at, coll, mat)
 
 
+def blob(name, size=(0.5, 0.5, 0.5), at=(0, 0, 0), base=True, taper=0.0, detail=4, mat=None, coll=None):
+    """A soft rounded body with no poles: a subdivided cube pushed out to an ellipsoid of `size` (full
+    width, depth, height). The start for creatures, heads, fruit, cushions, pebbles and anything that
+    will be smoothed: lathes and UV spheres pinch at their poles under subdivision, this doesn't.
+    `taper` > 0 makes it wider at the bottom and narrower at the top (an egg or a pear, 0.2-0.4);
+    `detail` is the cuts per cube edge."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=2.0)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=detail, use_grid_fill=True)
+    sx, sy, sz = (d / 2 for d in size)
+    for v in bm.verts:
+        n = v.co.normalized()
+        width = 1.0 - taper * n.z  # z in -1..1: wider below, narrower above
+        v.co = Vector((n.x * sx * width, n.y * sy * width, n.z * sz))
+        if base:
+            v.co.z += sz
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _obj(name, bm, at, coll, mat)
+    obj.data.shade_smooth()
+    return obj
+
+
 def ico(name, radius=0.5, subdivisions=2, at=(0, 0, 0), mat=None, coll=None):
     """An icosphere: the start for rocks (with `displace`) and anything lumpy."""
     bm = bmesh.new()

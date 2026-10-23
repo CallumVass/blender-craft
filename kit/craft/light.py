@@ -38,9 +38,14 @@ def studio(target=(0, 0, 0.5), radius=1.0, key=1.0, warm=True, coll=None):
     fill_col = (0.85, 0.9, 1.0) if warm else (1, 1, 1)
     lights = [
         _area("Key", w, radius * 2.5, key_col, scene.orbit_point(t, d, -40, 40), t, coll),
-        _area("Fill", w * 0.35, radius * 3.5, fill_col, scene.orbit_point(t, d, 60, 15), t, coll),
+        _area("Fill", w * 0.35, radius * 3.5, fill_col, scene.orbit_point(t, d, 60, 30), t, coll),
         _area("Rim", w * 0.8, radius * 1.5, (1, 1, 1), scene.orbit_point(t, d, 160, 35), t, coll),
     ]
+    # Only the key casts shadows. The fill just lifts the shadow side and the rim just edges the
+    # silhouette; shadows of their own read as stray dark blobs (and the rim's shows an EEVEE artefact
+    # on large grounds even with nothing to shadow).
+    lights[1].data.use_shadow = False
+    lights[2].data.use_shadow = False
     return lights
 
 

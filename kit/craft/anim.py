@@ -62,6 +62,12 @@ def key(target, path, keys, interp="BEZIER", easing="AUTO", degrees=True):
     Interpolation: BEZIER (smooth, the default), LINEAR, CONSTANT (held poses, stop-motion) or a
     named ease: SINE, QUAD, CUBIC, QUART, QUINT, EXPO, CIRC, BACK (overshoot), BOUNCE, ELASTIC, with
     `easing` EASE_IN, EASE_OUT, EASE_IN_OUT or AUTO.
+
+    A key's interpolation shapes the motion LEAVING it, up to the next key. EASE_OUT on a key = fast
+    away from it, slowing into the next (a throw rising to its apex); EASE_IN = slow away, speeding up
+    into the next (falling from the apex). Getting this backwards is the classic cause of a hop that
+    snaps at the top. For anything airborne use `jump()`, which keys gravity's curve for you.
+    `interp` may also be a dict {frame: interp} (or {frame: (interp, easing)}) to set keys one by one.
     """
     if path == "rotation":
         path = "rotation_euler"
@@ -73,7 +79,12 @@ def key(target, path, keys, interp="BEZIER", easing="AUTO", degrees=True):
             value = tuple(math.radians(v) for v in value)
         setattr(target, path, value)
         target.keyframe_insert(path, frame=frame)
-    _set_interp(target, path, set(keys), interp, easing)
+    if isinstance(interp, dict):
+        for frame, how in interp.items():
+            how_i, how_e = how if isinstance(how, tuple) else (how, easing)
+            _set_interp(target, path, {frame}, how_i, how_e)
+    else:
+        _set_interp(target, path, set(keys), interp, easing)
     return target
 
 
@@ -170,3 +181,174 @@ def bake(objects, start, end, name=None):
             out.append(act)
     sc.frame_set(start)
     return out
+
+
+# ---------------------------------------------------------------- the principles, as helpers
+
+
+def jump(target, takeoff, land, height, path="location", index=2, base=0.0, apex=None):
+    """Key a gravity arc on one channel: up from `base` at `takeoff`, to base + `height` at the apex,
+    and down to `base` at `land`. Rising decelerates and falling accelerates (QUAD ease out, then in),
+    so it hangs at the top and hits the ground fast: what makes a hop or a throw read as weight.
+    `index` is the axis in `path` (2 = Z for objects; 1 = Y for a bone that stands up). The apex is
+    midway unless given; real arcs are symmetric, cartoon ones often fall faster (apex later).
+    Other channels (squash, lean) go on with key()/squash() as usual."""
+    apex = apex if apex is not None else (takeoff + land) / 2
+    cur = list(getattr(target, path))
+
+    def at(v):
+        out = list(cur)
+        out[index] = v
+        return tuple(out)
+    key(target, path, {takeoff: at(base), apex: at(base + height), land: at(base)},
+        interp={takeoff: ("QUAD", "EASE_OUT"), apex: ("QUAD", "EASE_IN"), land: ("BEZIER", "AUTO")})
+    return target
+
+
+def _curves_of(target, path=None):
+    owner = _owner(target)
+    if isinstance(target, bpy.types.PoseBone):
+        prefix = f'pose.bones["{target.name}"].'
+        want = None if path is None else prefix + path
+        return [fc for fc in fcurves(owner) if fc.data_path.startswith(prefix) and (want is None or fc.data_path == want)]
+    return [fc for fc in fcurves(owner) if path is None or fc.data_path == path]
+
+
+def shift(target, frames, path=None):
+    """Delay (or with negative `frames`, lead) every key of `target` (an object or pose bone), or only
+    `path`. Overlap and follow-through: hanging and trailing parts (tails, antennas, hair, a sword's tip,
+    the head on a walk) move like their parent but 2-4 frames later. Loops stay seamless."""
+    for fc in _curves_of(target, path):
+        for kp in fc.keyframe_points:
+            kp.co.x += frames
+            kp.handle_left.x += frames
+            kp.handle_right.x += frames
+        fc.update()
+    return target
+
+
+def squash(target, keys, axis="Z", interp="BEZIER"):
+    """Squash and stretch that keeps volume: {frame: s} scales `axis` by s and the other two by 1/sqrt(s).
+    s < 1 squashes (landing, impact), s > 1 stretches (fast motion, take-off), 1 is rest. Stylised work
+    only; 0.7-1.3 reads as lively, beyond 0.5-1.6 as rubber. Put the pivot (origin) where the object
+    touches, so a squash pushes down into the ground rather than shrinking towards the middle."""
+    i = "XYZ".index(axis)
+    out = {}
+    for frame, s in keys.items():
+        side = 1 / math.sqrt(s)
+        out[frame] = tuple(s if j == i else side for j in range(3))
+    return key(target, "scale", out, interp)
+
+
+def settle(target, path, frame, value, before=None, overshoot=0.15, frames=(3, 4, 4), degrees=True):
+    """Arrive at `value` on `frame` the way real things do: overshoot past it, swing back a little,
+    then settle. `before` is where it comes from (default: its value at `frame`); `overshoot` is the share
+    of the move to go past by; `frames` the gaps between the overshoot, the swing back and the rest."""
+    cur = getattr(target, "rotation_euler" if path in ROTATIONS else path)
+    start = tuple(math.degrees(v) for v in cur) if path in ROTATIONS and degrees else tuple(cur)
+    start = tuple(before) if before is not None else start
+    end = tuple(value)
+    delta = [e - s for s, e in zip(start, end)]
+    over = tuple(e + d * overshoot for e, d in zip(end, delta))
+    back = tuple(e - d * overshoot * 0.35 for e, d in zip(end, delta))
+    a, b, c = frames
+    return key(target, path, {frame: over, frame + a: back, frame + a + b: end, frame + a + b + c: end},
+               degrees=degrees)
+
+
+def jiggle(arm, bones, start=None, end=None, stiffness=120.0, damping=9.0, gravity=0.0, loop=None,
+           substeps=4, strength=1.0):
+    """Secondary motion for hanging and springy parts (tails, antennas, ears, hair, cloth flaps, a
+    lantern on a hook, a feather): simulate each bone's tip as a damped spring that follows where the
+    rest of the animation puts it, and key the result onto the bones' rotations.
+
+    `bones` is a chain, parent first (["tail.1", "tail.2", "tail.3"]), or several chains as a list of
+    lists. Any keys already on those bones are the target the spring follows. `stiffness` (higher =
+    snappier, tighter), `damping` (higher = less wobble), `gravity` (m/s^2 downward pull, 0 = none;
+    9.8 makes things droop and sway), `strength` (0-1, how much of the simulated lag to keep).
+    For a loop (default: when the clip is cyclic) the spring is run three cycles and the last one kept,
+    so it joins seamlessly. Run it last, after everything else is keyed.
+    """
+    from mathutils import Matrix, Quaternion, Vector
+
+    sc = bpy.context.scene
+    act = arm.animation_data.action
+    lo, hi = act.frame_range if start is None or end is None else (start, end)
+    lo, hi = int(start or lo), int(end or hi)
+    loop = act.use_cyclic if loop is None else loop
+    chains = [bones] if bones and isinstance(bones[0], str) else bones
+    names = [b for ch in chains for b in ch]
+    pbs = arm.pose.bones
+    frames = list(range(lo, hi + 1))
+    fps = sc.render.fps / (sc.render.fps_base or 1)
+
+    # 1. The target: everything as animated, read frame by frame before anything is overwritten.
+    target_basis = {n: [] for n in names}
+    parent_mats = {ch[0]: [] for ch in chains}
+    world = []
+    for f in frames:
+        sc.frame_set(f)
+        world.append(arm.matrix_world.copy())
+        for ch in chains:
+            par = pbs[ch[0]].parent
+            parent_mats[ch[0]].append(par.matrix.copy() if par else Matrix.Identity(4))
+        for n in names:
+            target_basis[n].append(pbs[n].matrix_basis.copy())
+
+    def rest_rel(pb):
+        b = pb.bone
+        return b.parent.matrix_local.inverted() @ b.matrix_local if b.parent else b.matrix_local
+
+    # 2. Simulate: a point mass per bone tip, pulled towards the target tip, kept at bone length.
+    cycles = 3 if loop else 1
+    dt = 1.0 / fps / substeps
+    state = {n: None for n in names}
+    result = {n: [None] * len(frames) for n in names}
+    for cyc in range(cycles):
+        for i in range(len(frames)):
+            W = world[i]
+            for ch in chains:
+                parent_m = parent_mats[ch[0]][i]
+                for n in ch:
+                    pb = pbs[n]
+                    length = pb.bone.length
+                    target_m = parent_m @ rest_rel(pb) @ target_basis[n][i]
+                    head = W @ target_m.translation
+                    tip_t = W @ (target_m @ Vector((0, length, 0)))
+                    if state[n] is None:
+                        state[n] = [tip_t.copy(), Vector((0, 0, 0))]
+                    p, v = state[n]
+                    for _ in range(substeps):
+                        acc = (tip_t - p) * stiffness - v * damping + Vector((0, 0, -gravity))
+                        v = v + acc * dt
+                        p = p + v * dt
+                        p = head + (p - head).normalized() * length
+                    state[n] = [p, v]
+                    # The rotation that turns the target's direction into the simulated one, in bone space.
+                    local = (W @ target_m).inverted() @ p
+                    lag = Vector((0, 1, 0)).rotation_difference(local.normalized())
+                    lag = Quaternion().slerp(lag, strength)
+                    basis = target_basis[n][i] @ lag.to_matrix().to_4x4()
+                    parent_m = parent_m @ rest_rel(pb) @ basis  # the child follows this bone's new pose
+                    if cyc == cycles - 1:
+                        result[n][i] = basis
+
+    # 3. Key the rotations (Euler, kept continuous so nothing flips).
+    for n in names:
+        pb = pbs[n]
+        pb.rotation_mode = "XYZ"
+        prev = None
+        for f, basis in zip(frames, result[n]):
+            e = basis.to_euler("XYZ", prev) if prev is not None else basis.to_euler("XYZ")
+            prev = e
+            pb.rotation_euler = e
+            pb.keyframe_insert("rotation_euler", frame=f)
+        if loop:  # close the seam: one period on, the pose is the first frame's again
+            for fc in _curves_of(pb, "rotation_euler"):
+                first = fc.evaluate(lo)
+                fc.keyframe_points.insert(hi + 1, first)
+                if not any(m.type == "CYCLES" for m in fc.modifiers):
+                    fc.modifiers.new("CYCLES")
+                fc.update()
+    sc.frame_set(lo)
+    return arm
