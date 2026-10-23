@@ -5,6 +5,7 @@
   blender-craft run <script.py> [--open f.blend] [--save out.blend] [-- args...]
   blender-craft look <file|script.py> [...]    render a contact sheet (views, clay, wire, animation)
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
+                                               (animation: pops, euler flips, loop seams, foot sliding)
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
   blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles]
@@ -228,14 +229,21 @@ def cmd_look(argv):
         "anim": take(from_args, "--anim"),
         "frames": take(from_args, "--frames", 8, frames_arg),
         "onion": take_bool(from_args, "--onion"),
+        "trails": take_bool(from_args, "--trails"),
+        "curves": take_bool(from_args, "--curves"),
+        "track": take(from_args, "--track"),
         "video": take_bool(from_args, "--video"),
         "frame": take(from_args, "--frame", None, int),
         "collection": take(from_args, "--collection"),
     }
     if len(from_args) != 1:
         fail("usage: blender-craft look <file.blend|model|script.py> [--out dir] [--views hero,front,...] "
-             "[--engine eevee|cycles] [--anim all|<action>] [--video] [--onion] [--own-lights] [--scale-ref]")
+             "[--engine eevee|cycles] [--anim all|<action>] [--video] [--onion] [--trails] [--curves] "
+             "[--track a,b] [--own-lights] [--scale-ref]")
     target = from_args[0]
+    if (spec["trails"] or spec["curves"]) and not spec["anim"]:
+        spec["anim"] = "all"
+        print("blender-craft: --trails/--curves need animation, so --anim all", file=sys.stderr)
     src, open_file = source_spec(target)
     spec.update(src)
     out = os.path.abspath(out or default_out(target, "look"))
@@ -399,6 +407,17 @@ HELP = {
   --frames 8 | 1,6,12    filmstrip frames: a count spread evenly (default 8) or exact frame numbers
   --onion                also onion-<clip>.png: the filmstrip frames overlaid, earlier ones fainter
   --video                also anim-<clip>.mp4, every frame at half size (needs ffmpeg)
+  --trails               also trail-<clip>.png: the hero view at the clip's middle frame with a dot per frame
+                         for each tracked point, joined by a line, one colour each, legend top-left. Bunched
+                         dots = slow, spread = fast. Tracked: origins of animated objects (their tip when
+                         the origin only rotates in place), and on armatures the tails of hand/foot/head/
+                         tail/toe/tip bones (else the 6 deform bones that travel farthest)
+  --track a,b            override what --trails follows: object names or Armature:bone (or a bare bone name)
+  --curves               also curves-<clip>.png: one small plot per animated channel (up to 24, biggest range
+                         first; rotation in deg, location in cm), evaluated per frame with modifiers, keys as
+                         dots, frame ticks, min/max printed. Judge easing, overshoot, holds, pops, loop seams
+                         (a cyclic clip also plots the frame after its end in orange: it should meet the
+                         dashed start line). --trails/--curves imply --anim all when --anim is not given
   --engine eevee|cycles  default eevee; --samples N; --size 1600 (still width in px)
   --no-clay, --no-wire   skip those tiles
   --own-lights, --own-camera  keep the scene's lights / camera instead of the studio
@@ -407,6 +426,11 @@ HELP = {
   --collection <name>    show and frame only that collection
   --out <dir>            write somewhere else""",
     "inspect": """blender-craft inspect <file.blend|model|script.py> [--json]
+  Per action it poses the scene at every frame and checks: pops (a point jumping far more than its usual step),
+  euler flips (a rotation channel spinning the long way round), loop seams (a cyclic clip's last frame to its
+  first), foot sliding (foot/toe bones, or objects with a custom property `contact`, moving while planted; a
+  steady speed in one direction is reported as a walk in place with its speed), keys outside the frame range.
+  Findings are warnings with frames and parts; JSON: actions[i]["checks"].
   Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
   so an imported .glb always shows open edges and duplicates that aren't real problems.""",
     "export": """blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj
