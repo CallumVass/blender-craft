@@ -83,4 +83,4 @@ anim.key(pb["body"], "rotation_euler", {1: (0, 0, 0), 7: (-6, 0, 0), 11: (5, 0, 
 anim.loop(arm, period=30)
 
 # Follow-through: the antenna is simulated, not keyed by hand. Gravity makes it droop and lag.
-anim.jiggle(arm, ["antenna.1", "antenna.2", "antenna.3"], stiffness=200, damping=11, gravity=1.5)
+anim.jiggle(arm, ["antenna.1", "antenna.2", "antenna.3"], stiffness=150, damping=12, gravity=1.5, smooth=2.0)

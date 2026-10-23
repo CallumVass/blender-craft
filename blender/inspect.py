@@ -366,6 +366,17 @@ def check_jerk(pos, frames, tracks, skip, circular):
             where = landings if is_impact(p[:, j, 2], int(top)) else found
             where.setdefault(int(top), []).append((t.label, float(v[top]), float(np.median(v))))
 
+    # Parts riding on something that lands (an antenna, a tail, arms) are thrown by the same impact:
+    # a snap on the same object within two frames of its landing is part of the landing, not a kink.
+    owners = {t.label: t.ob for t in tracks}
+    for i in list(found):
+        for li, parts in landings.items():
+            near = min(abs(i - li), len(j3) - abs(i - li)) if circular else abs(i - li)
+            hit_obs = {owners[nm] for nm, _, _ in parts}
+            if near <= 2 and all(owners[nm] in hit_obs for nm, _, _ in found[i]):
+                parts.extend(found.pop(i))
+                break
+
     def listed(d):
         return [{"frames": [int(frames[i]), int(frames[(i + 3) % n])],
                  "parts": [{"part": nm, "cm": round(v * 100, 1)} for nm, v, _ in d[i]],
