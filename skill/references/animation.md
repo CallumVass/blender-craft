@@ -1,0 +1,73 @@
+# Animation
+
+## Timing at 24 fps
+
+| Motion | Frames |
+| --- | --- |
+| Walk cycle (two steps) | 24–32 (one step 12–16); a brisk walk 24, a heavy one 32+ |
+| Run cycle | 12–18 |
+| Idle / breathing | 48–96, small amplitude (chest 1–2°, 0.5–1 cm) |
+| Blink | 3–5 |
+| Head turn | 8–14 |
+| Punch / sword swing | anticipation 6–10, strike 2–4, follow-through 6–10, recover 8–12 |
+| Jump | crouch 6, take-off 3, airtime from height, land 2, settle 6 |
+| Door / lid opening | 12–24 with a little overshoot |
+| Pendulum swing (0.3 m) | about 26 for a full back-and-forth; period ≈ 2π√(L/9.8) s |
+
+For games, 30 fps is also common; set `scene.reset(fps=...)` to match the engine.
+
+## The principles in practice
+
+- **Keys at the extremes, Bezier between** gives slow-in and slow-out for free. A pendulum: key only the two
+  ends. Linear only for constant motion (wheels, conveyors, a loop's spin).
+- **Anticipation:** a small move the other way before any big move (crouch before a jump, wind-up before a
+  throw). 20–30% of the main move's size.
+- **Overshoot and settle:** go past the target and come back. `interp="BACK"` on the arriving key, or a key a
+  few frames after at the true value.
+- **Follow-through and overlap:** parts that hang (tails, hair, cloth, antennas, a lantern on a hook) lag the
+  body by 2–4 frames. Offset their keys rather than keying everything on the same frame.
+- **Arcs:** limbs and heads move on arcs. Rotate about a pivot (parent to an empty at the joint) instead of
+  sliding locations; check the onion skin.
+- **Holds:** a pose that matters is held 4–8 frames (a moving hold drifts slightly so it isn't dead).
+- **Squash and stretch:** stylised only. Keep volume: scale z by s and x, y by 1/√s.
+- **Secondary motion:** `anim.wobble()` for hovering, flicker, breathing on top of keys.
+
+## Loops
+
+Key the cycle from frame 1 to the frame before it repeats, then `anim.loop(obj, period=N)` copies the first key
+to frame 1+N and adds a Cycles modifier to every curve. Check the seam in `look --anim --onion`: the first and
+last frames of the filmstrip should be one step apart, not the same pose twice.
+
+## Rigs
+
+- **Rigid parts** (`rig.attach(part, arm, bone)`): robots, mechs, armour, wooden toys, low-poly game units,
+  vehicles. Fast, exact, exports cleanly. Prefer it whenever the design allows.
+- **Skinned** (`rig.skin(mesh, arm)`): one continuous body. Auto weights need a single closed mesh with bones
+  inside it; the return value is the count of unweighted vertices and must be 0. Join loose parts or attach
+  them rigidly instead.
+- `rig.biped(height)` gives a humanoid skeleton facing -Y with `.L/.R` names (`hips`, `spine`, `chest`, `neck`,
+  `head`, `shoulder`, `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`). Bone rotations from
+  `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: X bends most
+  joints forward and back, which is what a walk needs.
+- IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`, then `anim.bake()` before export.
+
+## A walk cycle (biped, 24 frames)
+
+| Frame | Pose | Thigh L / R (X°) | Shin L / R (X°) | Hips z |
+| --- | --- | --- | --- | --- |
+| 1 | contact: L heel forward | -25 / 20 | 5 / 10 | low (-0.02) |
+| 4 | down: weight on L | -15 / 5 | 20 / 40 | lowest (-0.04) |
+| 7 | passing: R swings past | 0 / -10 | 5 / 60 | high (+0.01) |
+| 10 | up: L pushes off | 15 / -20 | 10 / 30 | highest (+0.02) |
+| 13 | contact: R heel forward | 20 / -25 | 10 / 5 | low (-0.02) |
+| 13–24 | mirror of 1–12 | | | |
+
+Arms swing opposite the legs (upper arm ±15–20°, forearm bent 10–25° more on the back swing), the chest
+counter-rotates a few degrees in z, and the hips roll a little towards the standing leg. A walk in place for a
+game: keep the root still; the engine moves the character. Feet slide if the stride doesn't match the game's
+move speed: stride length per cycle = speed × cycle seconds.
+
+## Export clips
+
+Each `anim.clip` is one animation in glTF and one take in FBX. Name clips what the game expects (`idle`, `walk`,
+`attack`, `death`). `blender-craft export` re-imports and fails if animations went missing.

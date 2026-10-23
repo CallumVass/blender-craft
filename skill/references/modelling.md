@@ -1,0 +1,76 @@
+# Modelling
+
+## Real sizes (metres)
+
+Model at true size even for stylised work, then exaggerate on purpose. Wrong scale breaks lighting, bevels,
+physics and every export.
+
+| Thing | Size |
+| --- | --- |
+| Adult person | 1.7–1.8 tall, shoulders 0.45 wide, head 0.23 tall (about 1/7.5 of height) |
+| Stylised hero / chibi | 6–7 heads tall / 2–3 heads tall |
+| Door | 0.9 × 2.1, frame 0.1 deep |
+| Ceiling | 2.4–2.7 per storey; a house storey with floor ≈ 3 |
+| Table / desk | 0.75 high; chair seat 0.45, chair back 0.9 |
+| Kitchen counter | 0.9 high, 0.6 deep |
+| Bed | 1.4–1.6 × 2.0 (double), 0.5 high |
+| Step | 0.18 rise, 0.28 tread |
+| Mug | 0.08 Ø, 0.095 high; wine bottle 0.075 Ø, 0.30 high |
+| Sword (arming) | 0.9–1.0 long, blade 0.05 wide; dagger 0.3–0.4 |
+| Barrel | 0.6 Ø, 0.9 high; crate 0.5–0.8 cube |
+| Car | 4.5 × 1.8 × 1.5; wheel 0.65 Ø |
+| Tree | trunk 0.3–0.6 Ø, 6–20 tall |
+| Lantern (hand) | 0.12–0.2 Ø, 0.3–0.4 high |
+
+## Form rules
+
+- **Silhouette first.** The outline carries recognition. Give it variety: a big mass, medium masses, small
+  details (roughly 60/30/10 by area), and avoid equal sizes and even spacing.
+- **No perfect primitives.** A plain cylinder reads as a placeholder. Profile it (`mesh.lathe`): lips at
+  openings, a foot at the bottom, a bulge or taper, a step where two parts meet.
+- **Bevel every hard edge.** Real edges are rounded; the bright highlight on an edge is most of what makes a
+  render look made rather than generated. `mesh.finish(obj, bevel=...)`: 1–3 mm on real-scale props, 2–5% of
+  the part's size on stylised and game props.
+- **Thickness.** Nothing real is paper-thin: walls, cloth, leaves, panels get `mesh.solidify()`.
+- **Break regularity** on handmade and natural things: `mesh.jitter()` on boards, stones and bricks; random
+  small rotations and scale (±3–8%) on repeated parts; `mesh.displace()` on rocks and ground.
+- **Stylised means exaggerated, not simplified.** Push proportions (chunky, oversized hands, heavy tops,
+  thick timbers about twice true thickness), keep the bevels, and keep material variation.
+- **Contact.** Things that rest on something touch it: no floating, no intersecting into the ground unless
+  buried on purpose. The lowest point sits on z=0.
+- **Seen faces.** Put the detail where the camera looks. A game prop seen from one angle needs little on its
+  back.
+
+## Which technique
+
+| Shape | Use |
+| --- | --- |
+| Turned or round things: vases, bottles, columns, wheels, lamp parts, chess pieces | `mesh.lathe` with a real profile |
+| Tubes along a path: handles, pipes, cables, ropes, horns, branches, tentacles | `mesh.sweep` (with `taper`) |
+| Flat outlines with depth: signs, blades, gears, logos, cut-outs, floor plans | `mesh.extrude` |
+| Boxy hard-surface: furniture, buildings, crates, machines | `mesh.box` parts, `finish`, `boolean` for cuts |
+| Soft organic: creatures, cushions, fruit, characters | a low cage + `mesh.smooth` (subdivision) and creases |
+| Rocks, terrain, lumps | `mesh.ico` (3–4 subdivisions) + `mesh.displace` |
+| Repeats: fences, stairs, chains, tiles, shingles | `mesh.array`, or a loop placing jittered copies |
+| Symmetric: faces, vehicles, characters | model +X half, `mesh.mirror` |
+
+Booleans: keep cutters closed, give them a little overlap past the surface, and bevel after the cut (the kit
+orders the modifiers for you). Apply modifiers (`mesh.apply`) before `curvature()`, `uv()` and joining.
+
+## Topology that will move
+
+Deforming meshes (skinned characters, cloth) need even quads, edge loops around joints (3 loops at elbows and
+knees), no n-gons and no long thin triangles. Rigid parts don't care: anything mechanical is better as separate
+parts on `rig.attach`.
+
+## Budgets
+
+| Use | Triangles |
+| --- | --- |
+| Web / three.js prop | 1k–10k; hero model up to 50k |
+| Mobile game prop / character | 300–3k / 3k–10k |
+| PC game prop / character | 2k–20k / 20k–80k |
+| Pre-rendered sprite or still | no limit that matters; keep it under a few million |
+
+`inspect` reports triangles per object and in total. Bevel segments and subdivision levels are where budgets
+go; lower them first.

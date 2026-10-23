@@ -7,6 +7,7 @@
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
+  blender-craft live <script.py>               print code that runs the script in an open Blender (Blender MCP)
 
 Blender is found from $BLENDER, then `blender` on PATH, then the newest install under
 C:\\Program Files\\Blender Foundation (from WSL). Scripts run with --factory-startup, so no user add-ons
@@ -312,6 +313,26 @@ def cmd_asset(argv):
     return polyhaven.main(argv, CACHE)
 
 
+def cmd_live(argv):
+    """Print Python for the Blender MCP's execute_blender_code: it runs the script in the person's open
+    Blender with the kit on sys.path, so they watch the same build the headless runs make."""
+    if len(argv) != 1 or not os.path.exists(argv[0]):
+        fail("usage: blender-craft live <script.py>")
+    script = bpath(argv[0])
+    script_dir = bpath(os.path.dirname(os.path.abspath(argv[0])))
+    print(
+        "import sys, runpy, importlib\n"
+        f"for p in ({bpath(KIT_DIR)!r}, {script_dir!r}):\n"
+        "    p in sys.path or sys.path.insert(0, p)\n"
+        "import craft\n"
+        "for name in [m for m in sys.modules if m == 'craft' or m.startswith('craft.')]:\n"
+        "    importlib.reload(sys.modules[name])  # pick up kit edits without restarting Blender\n"
+        f"craft.CACHE = {bpath(CACHE)!r}\n"
+        f"runpy.run_path({script!r}, run_name='__main__')\n"
+    )
+    return 0
+
+
 COMMANDS = {
     "doctor": cmd_doctor,
     "run": cmd_run,
@@ -319,6 +340,7 @@ COMMANDS = {
     "inspect": cmd_inspect,
     "export": cmd_export,
     "asset": cmd_asset,
+    "live": cmd_live,
 }
 
 

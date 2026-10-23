@@ -3,3 +3,4 @@ __pycache__/
 .look/
 out/
 *.blend1
+.claude/
