@@ -299,6 +299,9 @@ PLANT_HEIGHT = 0.02   # m: within this of its lowest height over the clip, a foo
 SLIDE_SPEED = 0.015   # m/frame: a planted foot moving faster than this slides
 FLIP_DEG = 90.0       # a rotation channel changing more than this in one frame is a flip
 SHOW = 3              # parts named per finding
+JERK_RATIO = 5.0      # a snap: the change in acceleration (third difference) this many times the point's median...
+JERK_MIN = 0.02       # m: ...and at least this big
+SCALE_STEP = 0.25     # a scale channel changing more than this in one frame is a snap
 
 
 def named(items, fmt):
@@ -327,6 +330,64 @@ def check_pops(pos, frames, tracks, stepped):
     return [{"frames": [int(frames[i]), int(frames[i + 1])],
              "parts": [{"part": n, "cm": round(v * 100, 1)} for n, v, _ in found[i]],
              "typical_step_cm": round(max(m for _, _, m in found[i]) * 100, 2)} for i in sorted(found)]
+
+
+def is_impact(z, i):
+    """A landing: within the window starting at i the point falls fast (5+ cm in one frame) and is
+    arrested within two frames (the fall slows to 30% or less). That is an impact, not a kink."""
+    w = z[i:i + 6]
+    drops = w[:-1] - w[1:]
+    k = int(drops[:3].argmax())
+    return bool(drops[k] >= 0.05 and drops[k + 1:k + 3].size and drops[k + 1:k + 3].min() <= 0.3 * drops[k])
+
+
+def check_jerk(pos, frames, tracks, skip, circular):
+    """Snaps: where the acceleration changes abruptly (third difference of position) with no pop. It is
+    what reads as 'choppy': a jerky start, a keyframe that kinks the motion. A window is four consecutive
+    frames; `skip` is the set of frames that are already explained (held keys, pops). With `circular` the
+    clip is treated as a loop, so a kink at the loop point is found too."""
+    n = len(pos)
+    if n < 6:
+        return [], []
+    p = np.concatenate([pos, pos[:3]]) if circular else pos
+    j3 = np.linalg.norm(p[3:] - 3 * p[2:-1] + 3 * p[1:-2] - p[:-3], axis=2)  # [window start, track]
+    found, landings = {}, {}
+    for j, t in enumerate(tracks):
+        v = j3[:, j]
+        thr = max(JERK_MIN, JERK_RATIO * float(np.median(v)))
+        hot = [i for i in range(len(v)) if v[i] > thr
+               and not any(frames[(i + k) % n] in skip for k in range(4))]
+        if JERK_DEBUG:
+            with open(JERK_DEBUG, "a") as dbg:
+                dbg.write(f"jerk {t.label}: max {v.max() * 100:.2f} cm at f{frames[int(v.argmax())]}, median "
+                          f"{np.median(v) * 100:.2f} cm, thr {thr * 100:.2f}\n")
+        if hot:
+            top = max(hot, key=lambda i: v[i])
+            where = landings if is_impact(p[:, j, 2], int(top)) else found
+            where.setdefault(int(top), []).append((t.label, float(v[top]), float(np.median(v))))
+
+    def listed(d):
+        return [{"frames": [int(frames[i]), int(frames[(i + 3) % n])],
+                 "parts": [{"part": nm, "cm": round(v * 100, 1)} for nm, v, _ in d[i]],
+                 "typical_cm": round(max(m for _, _, m in d[i]) * 100, 2)} for i in sorted(d)]
+    return listed(found), listed(landings)
+
+
+JERK_DEBUG = os.environ.get("BLENDER_CRAFT_JERK_DEBUG")  # a file to log every point's numbers to
+
+
+def check_scale(act, frames):
+    """A scale channel that changes by more than SCALE_STEP in one frame: a squash that reads as a pop."""
+    out = []
+    fcs = [fc for _, fc in anim_util.channels(act)]
+    for _, fc in anim_util.channels(act):
+        if anim_util.split_path(fc.data_path)[1].split(".")[-1] not in ("scale", "delta_scale"):
+            continue
+        v = anim_util.eval_curve(fc, frames)
+        for i in np.nonzero(np.abs(np.diff(v)) > SCALE_STEP)[0]:
+            out.append({"channel": anim_util.channel_label(fc, fcs), "frames": [int(frames[i]), int(frames[i + 1])],
+                        "from": round(float(v[i]), 3), "to": round(float(v[i + 1]), 3)})
+    return out
 
 
 def check_flips(act, frames):
@@ -476,6 +537,9 @@ def anim_checks(act, targets, fps):
     flips = check_flips(act, frames)
     if flips:
         checks["euler_flips"] = flips
+    scale = check_scale(act, frames)
+    if scale:
+        checks["scale_snaps"] = scale
     tracks = anim_util.candidate_tracks(act, targets)
     checks["tracked"] = len(tracks)
     if tracks and len(frames) >= 3:
@@ -483,13 +547,20 @@ def anim_checks(act, targets, fps):
             pos = anim_util.sample_tracks(tracks, frames)
         n = hi - lo + 1
         main = frames[:n]
-        pops = check_pops(pos[:n], main, tracks, anim_util.stepped_frames(act))
+        stepped = anim_util.stepped_frames(act)
+        pops = check_pops(pos[:n], main, tracks, stepped)
         if pops:
             checks["pops"] = pops
-        if cyc:
-            seam = check_seam(pos, tracks, frames, act)
-            if seam:
-                checks["seam"] = seam
+        seam = check_seam(pos, tracks, frames, act) if cyc else []
+        if seam:
+            checks["seam"] = seam
+        explained = set(stepped) | {f for p in pops for f in range(p["frames"][0] - 3, p["frames"][1] + 4)}
+        circular = cyc and not any(s["kind"] == "jump" for s in seam)  # a seam jump is already reported
+        snaps, impacts = check_jerk(pos[:n], main, tracks, explained, circular)
+        if snaps:
+            checks["snaps"] = snaps
+        if impacts:
+            checks["impacts"] = impacts
         slide, tread = check_slide(pos[:n], main, tracks, fps, cyc)
         if slide:
             checks["foot_slide"] = slide
@@ -515,6 +586,19 @@ def report_checks(name, c):
         else:
             warns.append(pre + f"euler flip: {f['channel']} changes {abs(f['to_deg'] - f['from_deg']):g} deg in one "
                          f"frame (f{f['frames'][0]} {f['from_deg']:g} -> f{f['frames'][1]} {f['to_deg']:g})")
+    for sn in c.get("snaps", [])[:4]:
+        warns.append(pre + f"snap at f{sn['frames'][0]}-f{sn['frames'][1]}: "
+                     + named([(x["part"], x["cm"]) for x in sn["parts"]], lambda n, v: f"{n} acceleration jumps {v:g} cm")
+                     + f" (typical {sn['typical_cm']:g} cm): reads as choppy, ease into or out of the key")
+    if len(c.get("snaps", [])) > 4:
+        warns.append(pre + f"{len(c['snaps']) - 4} more snaps")
+    for im in c.get("impacts", [])[:3]:
+        notes.append(pre + f"impact at f{im['frames'][0]}-f{im['frames'][1]}: "
+                     + named([(x["part"], x["cm"]) for x in im["parts"]], lambda n, v: f"{n} stops dead ({v:g} cm)")
+                     + " (a fast fall arrested within two frames: a landing, fine if it should hit hard)")
+    for sc_ in c.get("scale_snaps", [])[:4]:
+        warns.append(pre + f"scale snap: {sc_['channel']} goes {sc_['from']:g} -> {sc_['to']:g} in one frame "
+                     f"(f{sc_['frames'][0]} to f{sc_['frames'][1]}): spread it over 2-3 frames")
     for s in c.get("seam", []):
         a, b = s["frames"]
         if s["kind"] == "jump":
@@ -705,7 +789,8 @@ def build_text(sc_info, objects, actions, images):
                      + ("  " + " ".join(extra) if extra else ""))
         c = a.get("checks")
         if c:
-            bad = [k for k in ("pops", "euler_flips", "seam", "foot_slide", "keys_outside_range") if c.get(k)]
+            bad = [k for k in ("pops", "snaps", "scale_snaps", "euler_flips", "seam", "foot_slide",
+                                    "keys_outside_range") if c.get(k)]
             lines.append(f"  checks: {c['sampled']} frames, {c['tracked']} points followed: "
                          + ("all clear" if not bad else "see " + ", ".join(bad))
                          + (" (walk in place)" if c.get("walk_in_place") else ""))

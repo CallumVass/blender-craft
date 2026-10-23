@@ -429,7 +429,9 @@ HELP = {
   Per action it poses the scene at every frame and checks: pops (a point jumping far more than its usual step),
   euler flips (a rotation channel spinning the long way round), loop seams (a cyclic clip's last frame to its
   first), foot sliding (foot/toe bones, or objects with a custom property `contact`, moving while planted; a
-  steady speed in one direction is reported as a walk in place with its speed), keys outside the frame range.
+  steady speed in one direction is reported as a walk in place with its speed), keys outside the frame range,
+  snaps (the acceleration of a point changing abruptly, which reads as choppy; a fast fall arrested within two
+  frames is a landing and only a note), and scale channels changing by more than 0.25 in one frame.
   Findings are warnings with frames and parts; JSON: actions[i]["checks"].
   Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
   so an imported .glb always shows open edges and duplicates that aren't real problems.""",

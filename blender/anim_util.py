@@ -132,6 +132,38 @@ def display_unit(data_path):
     return 1.0, ""
 
 
+QUAT_PROPS = {"rotation_quaternion", "delta_rotation_quaternion", "rotation_axis_angle"}
+
+
+def quat_key(slot, fc):
+    """(slot id, bone, property) when `fc` is a component of a quaternion or axis-angle rotation, else None."""
+    bone, prop = split_path(fc.data_path)
+    if prop.split(".")[-1] not in QUAT_PROPS:
+        return None
+    return (slot.identifier if slot is not None else "", bone, prop)
+
+
+def degrees_from_first(curves, frames):
+    """A quaternion (or axis-angle) rotation as one number per frame: degrees away from its first frame.
+    `curves` is {component index: fcurve}; components not keyed keep their default (w=1, others 0)."""
+    frames = np.asarray(frames, np.float64)
+    axis_angle = any(split_path(fc.data_path)[1].endswith("axis_angle") for fc in curves.values())
+    comp = np.zeros((len(frames), 4))
+    if axis_angle:
+        comp[:, 2] = 1.0  # default axis Y, angle 0
+    else:
+        comp[:, 0] = 1.0
+    for i, fc in curves.items():
+        comp[:, i] = eval_curve(fc, frames)
+    if axis_angle:
+        ax = comp[:, 1:] / np.maximum(np.linalg.norm(comp[:, 1:], axis=1, keepdims=True), 1e-9)
+        q = np.concatenate([np.cos(comp[:, :1] / 2), np.sin(comp[:, :1] / 2) * ax], axis=1)
+    else:
+        q = comp / np.maximum(np.linalg.norm(comp, axis=1, keepdims=True), 1e-9)
+    d = np.clip(np.abs((q * q[0]).sum(1)), 0, 1)
+    return np.degrees(2 * np.arccos(d))
+
+
 def has_cycles(action):
     return any(m.type == "CYCLES" for _, fc in channels(action) for m in fc.modifiers)
 
