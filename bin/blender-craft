@@ -32,7 +32,8 @@ CACHE = os.environ.get("BLENDER_CRAFT_CACHE", os.path.expanduser("~/.cache/blend
 NOISE = re.compile(
     r"^(\d\d:\d\d\.\d+\s+cycles\s+\|\s+WARNING HIPEW|Fra:\d+|Blender quit|Read blend:|Saved \"|"
     r"Blender \d+\.\d+.* \(hash|Time: \d|\s*Saving:|Color management:|Info: |"
-    r"\d\d:\d\d\.\d+\s+(gpu|blend|eevee|render|lib)\.)"
+    r"\d\d:\d\d\.\d+\s+(gpu|blend|eevee|render|lib)\b|"
+    r"\d\d:\d\d:\d\d \| INFO:|INFO (Draco|MeshOptimizer) is available|Draco(En|De)coder \|)"
 )
 
 
