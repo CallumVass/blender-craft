@@ -25,7 +25,8 @@ over. By hand:
 
 ```sh
 blender-craft run examples/lantern.py --save out/lantern.blend
-blender-craft look examples/lantern.py --anim all --onion --video
+blender-craft look examples/lantern.py --anim all --onion --trails --curves
+blender-craft reel examples/hopper.py --to out/hopper.mp4
 blender-craft inspect out/lantern.blend
 blender-craft export examples/lantern.py --to out/lantern.glb
 blender-craft asset search brick --type textures && blender-craft asset get <id>
@@ -35,8 +36,9 @@ blender-craft live examples/lantern.py      # code for the Blender MCP to run it
 | Command | What it does |
 | --- | --- |
 | `run` | Runs a script in Blender with `--factory-startup` and the kit on `sys.path`; tracebacks show only the script's frames |
-| `look` | Studio light, auto-framed camera, five views, clay and wire passes, one `sheet.png`; per clip a filmstrip, onion skin and optional mp4 |
-| `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices, actions; exits 1 on errors |
+| `look` | Studio light, auto-framed camera, five views, clay and wire passes, one `sheet.png`; per clip a filmstrip, onion skin, motion trails (`--trails`), curve plots (`--curves`) and optional mp4 |
+| `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices; per clip pops, Euler flips, loop seams, sliding feet and snaps (jerk); exits 1 on errors |
+| `reel` | A film for a person to watch: studio, a slow camera drift, motion blur, the clip looped |
 | `export` | glTF/GLB, FBX or OBJ with sane options, then re-imports the file and compares |
 | `asset` | Poly Haven (CC0) textures, HDRIs and models into `~/.cache/blender-craft` |
 | `live` | Prints Python for the Blender MCP's `execute_blender_code`, to run the same script in the open Blender |
@@ -46,7 +48,7 @@ blender-craft live examples/lantern.py      # code for the Blender MCP to run it
 | Path | What it is |
 | --- | --- |
 | `bin/blender-craft` | The CLI (Python, stdlib only) |
-| `blender/` | What runs inside Blender: `bootstrap.py`, `look.py`, `inspect.py`, `export.py`; and `polyhaven.py` (runs outside) |
+| `blender/` | What runs inside Blender: `bootstrap.py`, `look.py`, `inspect.py`, `export.py`, `reel.py`, `anim_util.py`; and `polyhaven.py` (runs outside) |
 | `kit/craft/` | The helpers scripts import: `scene`, `mesh`, `mat`, `light`, `anim`, `rig`, `assets`, `render`, `load` |
-| `examples/` | Worked scripts: `lantern.py` (lathe, sweep, worn metal, glass, glow, a loop), `walker.py` (biped rig, rigid parts, walk and idle clips) |
+| `examples/` | Worked scripts: `lantern.py` (lathe, sweep, worn metal, glass, glow, a loop), `walker.py` (biped rig, rigid parts, IK feet on a steady treadmill, walk and idle clips), `hopper.py` (a gravity arc, squash and stretch, a simulated springy antenna) |
 | `skill/` | `SKILL.md` and `references/` (modelling, look and light, animation, export, Blender 5 API notes) |
