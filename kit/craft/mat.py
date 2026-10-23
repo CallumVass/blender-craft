@@ -195,52 +195,40 @@ def grain(m, color2=None, scale=(1.0, 1.0, 12.0), strength=0.6, axis_space="obje
 
 
 def wear(m, edge=(0.8, 0.75, 0.68), edge_amount=0.6, dirt=(0.05, 0.04, 0.03), dirt_amount=0.5,
-         attribute="curvature", sharpness=0.08):
-    """Lighten convex edges (paint chipped, metal polished by hands) and darken creases (grime),
-    from the colour attribute `mesh.curvature()` wrote. Call it on every object that uses `m`."""
+         attribute="curvature", threshold=0.25):
+    """Lighten sharp convex edges (paint chipped, metal polished by hands) and darken creases (grime),
+    from the attribute `mesh.curvature()` writes. Call that on every object that uses `m`; objects
+    without it just get no wear. Lower `threshold` spreads the wear wider."""
     nt = m.node_tree
     b = bsdf(m)
     attr = nt.nodes.new("ShaderNodeAttribute")
-    attr.location = (-900, -700)
+    attr.location = (-1100, -700)
     attr.attribute_name = attribute
     attr.attribute_type = "GEOMETRY"
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    sep.location = (-900, -700)
+    nt.links.new(attr.outputs["Color"], sep.inputs["Color"])
     src = b.inputs["Base Color"].links[0].from_socket if b.inputs["Base Color"].links else None
     base = tuple(b.inputs["Base Color"].default_value)
-    # Edges: curvature above 0.5 + sharpness; creases: below 0.5 - sharpness.
-    edge_mask = nt.nodes.new("ShaderNodeMapRange")
-    edge_mask.location = (-650, -650)
-    edge_mask.inputs["From Min"].default_value = 0.5 + sharpness * 0.25
-    edge_mask.inputs["From Max"].default_value = 0.5 + sharpness
-    nt.links.new(attr.outputs["Fac"], edge_mask.inputs["Value"])
-    dirt_mask = nt.nodes.new("ShaderNodeMapRange")
-    dirt_mask.location = (-650, -900)
-    dirt_mask.inputs["From Min"].default_value = 0.5 - sharpness * 0.25
-    dirt_mask.inputs["From Max"].default_value = 0.5 - sharpness
-    nt.links.new(attr.outputs["Fac"], dirt_mask.inputs["Value"])
-    m1 = nt.nodes.new("ShaderNodeMix")
-    m1.data_type = "RGBA"
-    m1.location = (-400, -650)
-    if src:
-        nt.links.new(src, m1.inputs["A"])
-    else:
-        m1.inputs["A"].default_value = base
-    m1.inputs["B"].default_value = (*_color(edge), 1)
-    em = nt.nodes.new("ShaderNodeMath")
-    em.operation = "MULTIPLY"
-    em.inputs[1].default_value = edge_amount
-    nt.links.new(edge_mask.outputs["Result"], em.inputs[0])
-    nt.links.new(em.outputs[0], m1.inputs["Factor"])
-    m2 = nt.nodes.new("ShaderNodeMix")
-    m2.data_type = "RGBA"
-    m2.location = (-200, -650)
-    nt.links.new(m1.outputs["Result"], m2.inputs["A"])
-    m2.inputs["B"].default_value = (*_color(dirt), 1)
-    dm = nt.nodes.new("ShaderNodeMath")
-    dm.operation = "MULTIPLY"
-    dm.inputs[1].default_value = dirt_amount
-    nt.links.new(dirt_mask.outputs["Result"], dm.inputs[0])
-    nt.links.new(dm.outputs[0], m2.inputs["Factor"])
-    nt.links.new(m2.outputs["Result"], b.inputs["Base Color"])
+    prev = src
+    for channel, color, amount, y in (("Red", edge, edge_amount, -650), ("Green", dirt, dirt_amount, -900)):
+        mask = nt.nodes.new("ShaderNodeMapRange")
+        mask.location = (-650, y)
+        mask.inputs["From Min"].default_value = threshold * 0.5
+        mask.inputs["From Max"].default_value = min(1.0, threshold * 2.5)
+        mask.inputs["To Max"].default_value = amount
+        nt.links.new(sep.outputs[channel], mask.inputs["Value"])
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.location = (-400, y)
+        if prev is not None:
+            nt.links.new(prev, mix.inputs["A"])
+        else:
+            mix.inputs["A"].default_value = base
+        mix.inputs["B"].default_value = (*_color(color), 1)
+        nt.links.new(mask.outputs["Result"], mix.inputs["Factor"])
+        prev = mix.outputs["Result"]
+    nt.links.new(prev, b.inputs["Base Color"])
     return m
 
 

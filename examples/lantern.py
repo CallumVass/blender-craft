@@ -11,8 +11,8 @@ from craft import anim, light, mat, mesh, scene
 
 scene.reset(fps=24, frames=(1, 48))
 
-iron = mat.wear(mat.vary(mat.pbr("Iron", "#2b2724", rough=0.55, metal=1.0), amount=0.25, scale=8),
-                edge="#8a8178", edge_amount=0.7, dirt="#120d09", dirt_amount=0.6)
+iron = mat.wear(mat.vary(mat.pbr("Iron", "iron", rough=0.6, metal=1.0), amount=0.3, scale=8, tint="#3a2a20"),
+                edge="steel", edge_amount=0.8, dirt="#2a1e16", dirt_amount=0.7)
 glass = mat.glass("Glass", "#fff1dc", rough=0.05)
 flame = mat.emit("Flame", "#ffb25c", strength=25)
 

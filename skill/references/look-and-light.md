@@ -7,7 +7,7 @@
 | Painted wood / plastic | the paint | 0.4–0.6 | 0 | `vary` 0.1, `wear` edges to the wood colour |
 | Raw wood | `oak`, `pine`, `dark_wood` | 0.5–0.75 | 0 | `grain`, `vary` 0.2 |
 | Varnished wood | as raw | 0.3 | 0 | `coat=0.6` |
-| Iron, worn | `#2b2724`–`#4a4643` | 0.45–0.7 | 1 | `vary` 0.25, `wear` edges lighter |
+| Iron, worn | `iron` | 0.5–0.7 | 1 | `vary` 0.3 with a rust-brown `tint`, `wear` edges to `steel`, dirt in creases |
 | Steel, brushed | `steel` | 0.3 | 1 | `bumps` fine, stretched |
 | Gold / brass / copper | `gold`, `brass`, `copper` | 0.2–0.35 | 1 | slight `vary` |
 | Stone | `stone` | 0.7–0.9 | 0 | Poly Haven texture, or `vary` + `bumps` |
@@ -18,7 +18,9 @@
 | Rubber / tyres | `rubber` | 0.8 | 0 | `bumps` fine |
 
 - Albedo stays within about 0.03–0.85 (linear). Pure black and white kill the light.
-- Metal is 0 or 1. Coloured metals take their colour in `color`; dark metals are dark, not black.
+- Metal is 0 or 1. A metal's colour is its reflectance: 0.3–0.6 even for dark iron, higher for silver and
+  gold. Dark, old metal comes from roughness, a dirt tint and creases, never a near-black colour (that reads
+  as black plastic).
 - **Never one flat colour.** `vary()` on everything; `wear()` on anything handled or old (call
   `mesh.curvature(obj)` on each object first, after `mesh.apply`).
 - Real texture beats noise for stone, brick, ground, bark, fabric and plaster:

@@ -152,7 +152,7 @@ def extrude(name, outline, depth, at=(0, 0, 0), mat=None, coll=None, axis="Z"):
 
 def sweep(name, points, radius=0.05, profile_sides=12, smooth=True, at=(0, 0, 0), mat=None, coll=None,
           taper=None, closed=False):
-    """A tube along a path of points: handles, ropes, pipes, cables, horns, branches.
+    """A tube through a path of points: handles, ropes, pipes, cables, horns, branches.
 
     `taper` is a list of radius multipliers along the path (start to end), for horns and branches.
     Built from a curve with a bevel, then turned into a mesh so it finishes and exports like any other.
@@ -162,15 +162,22 @@ def sweep(name, points, radius=0.05, profile_sides=12, smooth=True, at=(0, 0, 0)
     cu.bevel_depth = radius
     cu.bevel_resolution = max(1, profile_sides // 4 - 1)
     cu.use_fill_caps = not closed
-    sp = cu.splines.new("NURBS" if smooth else "POLY")
-    sp.points.add(len(points) - 1)
-    for i, p in enumerate(points):
-        w = taper[i] if taper else 1.0
-        sp.points[i].co = (*p, 1.0)
-        sp.points[i].radius = w
-    sp.use_endpoint_u = True
+    # A Bezier spline with auto handles passes through every point (NURBS would only pass near them).
+    if smooth:
+        sp = cu.splines.new("BEZIER")
+        sp.bezier_points.add(len(points) - 1)
+        for i, p in enumerate(points):
+            bp = sp.bezier_points[i]
+            bp.co = p
+            bp.handle_left_type = bp.handle_right_type = "AUTO"
+            bp.radius = taper[i] if taper else 1.0
+    else:
+        sp = cu.splines.new("POLY")
+        sp.points.add(len(points) - 1)
+        for i, p in enumerate(points):
+            sp.points[i].co = (*p, 1.0)
+            sp.points[i].radius = taper[i] if taper else 1.0
     sp.use_cyclic_u = closed
-    sp.order_u = min(4, len(points)) if smooth else 2
     sp.resolution_u = 12
     tmp = bpy.data.objects.new(name + "_curve", cu)
     scene.link(tmp)
@@ -372,26 +379,37 @@ def uv(obj, angle=66, margin=0.02):
     return obj
 
 
-def curvature(obj, name="curvature"):
-    """Store how convex each vertex is (0.5 flat, higher on edges and corners, lower in creases) as a
-    colour attribute, for edge wear and dirt in `mat.wear()`. Works in EEVEE, unlike Pointiness.
-    Call after `apply()` if the bevel should count."""
+def curvature(obj, name="curvature", smooth_steps=4):
+    """Store where `obj` has sharp convex edges and where it has creases, for `mat.wear()`: red is
+    edge-ness and green crease-ness, both 0 on flat or gently curved surface (so an object without the
+    attribute gets no wear and no dirt). Works in EEVEE, unlike Pointiness. Call after `apply()` if the
+    bevel should count.
+
+    Each vertex's convexity is compared with its neighbourhood's (a high-pass), so a whole curved
+    surface isn't mistaken for an edge, only places that bend more sharply than around them.
+    """
     me = obj.data
     bm = bmesh.new()
     bm.from_mesh(me)
     bm.verts.ensure_lookup_table()
-    values = []
+    raw = []
     for v in bm.verts:
         if not v.link_edges:
-            values.append(0.5)
+            raw.append(0.0)
             continue
-        acc = 0.0
-        for e in v.link_edges:
-            d = (e.other_vert(v).co - v.co).normalized()
-            acc += -d.dot(v.normal)
-        values.append(max(0.0, min(1.0, 0.5 + acc / len(v.link_edges) * 1.5)))
+        acc = sum(-(e.other_vert(v).co - v.co).normalized().dot(v.normal) for e in v.link_edges)
+        raw.append(acc / len(v.link_edges))
+    neighbours = [[e.other_vert(v).index for e in v.link_edges] for v in bm.verts]
     bm.free()
+    smooth = list(raw)
+    for _ in range(smooth_steps):
+        smooth = [(smooth[i] + sum(smooth[j] for j in nb)) / (1 + len(nb)) if nb else smooth[i]
+                  for i, nb in enumerate(neighbours)]
+    high = [r - s for r, s in zip(raw, smooth)]
+    spread = sorted(abs(h) for h in high)[int(len(high) * 0.98)] if high else 1.0
+    spread = spread or 1.0
     attr = me.color_attributes.get(name) or me.color_attributes.new(name, "FLOAT_COLOR", "POINT")
-    for i, c in enumerate(values):
-        attr.data[i].color = (c, c, c, 1.0)
+    for i, h in enumerate(high):
+        x = max(-1.0, min(1.0, h / spread))
+        attr.data[i].color = (max(0.0, x), max(0.0, -x), 0.0, 1.0)
     return obj
