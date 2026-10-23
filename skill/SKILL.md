@@ -107,13 +107,6 @@ and ask before running in one that holds the person's work. The MCP's `get_scene
 are for working on a scene the person built by hand; judge your own work with `look`, not the viewport. The
 open Blender is one shared scene, so live runs are serial; subagents use headless runs only.
 
-## Options, when the person wants a choice
-
-When the person asks for options or a look isn't decided, make three directions rather than one (for example
-realistic, stylised chunky, low-poly flat), each as its own script, in parallel by subagents. Give each the same
-brief, one direction, the path to this skill and the loop above, and its own output folder. Show the person the
-three hero tiles side by side with letters and no labels, then continue with the pick.
-
 ## Delivering
 
 Leave the person: the script (the source), `--save`d `.blend` for opening in Blender (on WSL, give the Windows
