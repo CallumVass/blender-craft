@@ -196,8 +196,16 @@ def cmd_run(argv):
     return job(script, spec, open_file=open_file)
 
 
+def frames_arg(value):
+    """--frames 8 (that many, evenly spaced) or --frames 1,6,12,20 (exactly those)."""
+    return [int(f) for f in value.split(",")] if "," in value else int(value)
+
+
 def default_out(target, kind):
-    name = os.path.splitext(os.path.basename(target))[0]
+    """.look/<name>/ beside the target: a script's name alone, a model file's with its type
+    (chest.py -> chest, chest.glb -> chest-glb), so looking at an export never overwrites its source's."""
+    stem, ext = os.path.splitext(os.path.basename(target))
+    name = stem if ext == ".py" else f"{stem}-{ext.lstrip('.')}"
     return os.path.join(os.path.dirname(os.path.abspath(target)), ".look", name) if kind == "look" else None
 
 
@@ -216,7 +224,7 @@ def cmd_look(argv):
         "scale_ref": take_bool(from_args, "--scale-ref"),
         "hdri": take(from_args, "--hdri"),
         "anim": take(from_args, "--anim"),
-        "frames": take(from_args, "--frames", 8, int),
+        "frames": take(from_args, "--frames", 8, frames_arg),
         "onion": take_bool(from_args, "--onion"),
         "video": take_bool(from_args, "--video"),
         "frame": take(from_args, "--frame", None, int),
@@ -345,6 +353,31 @@ COMMANDS = {
 }
 
 
+HELP = {
+    "look": """blender-craft look <file.blend|model|script.py> [options]
+  Renders into .look/<name>/ beside the target (chest.py -> chest, chest.glb -> chest-glb) and prints the files.
+  --views hero,front,side,back,top   which views (hero: 3/4 front-left, side: from +X, back: 3/4 back, top: high)
+  --frame N              pose everything at frame N for the stills (e.g. a lid open, a mid-swing pose)
+  --anim all|<clip>|scene  filmstrip per clip: anim-<clip>.png (off unless given)
+  --frames 8 | 1,6,12    filmstrip frames: a count spread evenly (default 8) or exact frame numbers
+  --onion                also onion-<clip>.png: the filmstrip frames overlaid, earlier ones fainter
+  --video                also anim-<clip>.mp4, every frame at half size (needs ffmpeg)
+  --engine eevee|cycles  default eevee; --samples N; --size 1600 (still width in px)
+  --no-clay, --no-wire   skip those tiles
+  --own-lights, --own-camera  keep the scene's lights / camera instead of the studio
+  --hdri <file|polyhaven id>  light with an HDRI instead of the studio world
+  --scale-ref            add a 1.8 m figure beside the subject
+  --collection <name>    show and frame only that collection
+  --out <dir>            write somewhere else""",
+    "inspect": """blender-craft inspect <file.blend|model|script.py> [--json]
+  Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
+  so an imported .glb always shows open edges and duplicates that aren't real problems.""",
+    "export": """blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj
+  [--no-anim] [--collection name] [--keep-modifiers] [--draco]
+  Objects hidden from render (boolean cutters, helpers) are left out. Re-imports and compares.""",
+}
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
         print(__doc__.strip())
@@ -352,6 +385,10 @@ def main():
     cmd = COMMANDS.get(sys.argv[1])
     if not cmd:
         fail(f"unknown command {sys.argv[1]}; one of: {', '.join(COMMANDS)}")
+    if any(a in ("-h", "--help") for a in sys.argv[2:]):
+        print(HELP.get(sys.argv[1]) or next(l.strip() for l in __doc__.splitlines()
+                                             if l.strip().startswith(f"blender-craft {sys.argv[1]}")))
+        return 0
     os.makedirs(CACHE, exist_ok=True)
     return cmd(sys.argv[2:])
 

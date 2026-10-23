@@ -47,6 +47,9 @@ Work in this order, and `look` after every step. Don't move on while the current
    hard-surface part so edges catch light. Check the clay tile: it should look good with no materials.
 4. **Materials:** `mat.pbr` with real albedo, then `vary()` on everything and `wear()` or `bumps()` where it
    fits. Image textures from Poly Haven for stone, wood, ground and fabric that must look real.
+   **For a game or web export** the procedural ones (`vary`, `wear`, `grain`, `bumps`) don't survive: give
+   parts their own plain colours (planks in two or three shades), put detail in geometry (grooves, rivets,
+   straps), or use image textures with UVs. Decide this before modelling detail.
 5. **Light and camera** if the person wants a render rather than an asset: choose a recipe from
    `references/look-and-light.md`, and set the camera's lens and angle on purpose.
 6. **Small detail** last (bolts, stitching, chips, grass tufts), and only where the camera will see it.
@@ -55,8 +58,11 @@ Work in this order, and `look` after every step. Don't move on while the current
 
 ## Looking well
 
-`look` writes `<dir>/.look/<name>/sheet.png` (hero 3/4 view big, plus front, side, back, top, clay and
-wire) and prints the paths. Read the sheet with the Read tool every time. Then critique it one concern at a
+`look` writes `<dir>/.look/<name>/sheet.png` (hero 3/4 front-left view big, plus front, side from +X, back
+3/4, high top, clay and wire) and prints the paths; `blender-craft look --help` lists every option. Things
+that open, unfold or move are judged posed too: `--frame N` renders the stills at that frame (a lid open, a
+blade drawn). For a clip, pick the filmstrip frames that matter with `--frames 1,6,12,20` (the anticipation,
+the extremes, the settle) rather than trusting even spacing. Read the sheet with the Read tool every time. Then critique it one concern at a
 time, in this order, and write down what's wrong before changing code:
 
 - **Silhouette and proportion:** would someone name it from the shadow alone? Are parts the right size
@@ -75,7 +81,9 @@ Three to six rounds is normal. Stop when the sheet holds up at full size, not wh
 EEVEE is the default (seconds per sheet once shaders compile; the first render of a run compiles them,
 about 15 s). Use `--engine cycles` for a final render, glass, caustics or bounce light that EEVEE gets wrong.
 `inspect` catches what the eye misses: unapplied scale, flipped normals, n-gons, missing UVs, unweighted
-vertices, missing textures. Run it before calling anything done.
+vertices, missing textures. Run it on the source (the script or `.blend`) before calling anything done, not
+on an export: glTF splits vertices, so an imported `.glb` always shows open edges and duplicates. To check an
+export, `look` it (it renders to `.look/<name>-glb/`) and compare with the source's sheet.
 
 ## Animation
 

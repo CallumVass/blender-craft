@@ -32,6 +32,10 @@ For games, 30 fps is also common; set `scene.reset(fps=...)` to match the engine
 - **Squash and stretch:** stylised only. Keep volume: scale z by s and x, y by 1/√s.
 - **Secondary motion:** `anim.wobble()` for hovering, flicker, breathing on top of keys.
 
+Keep one interpolation per curve where you can. Mixing (SINE on one key, BEZIER on the next, in the same
+channel) makes the glTF exporter bake the clip to a key per frame: it still plays, but the file is bigger and
+the curve can't be edited in the engine.
+
 ## Loops
 
 Key the cycle from frame 1 to the frame before it repeats, then `anim.loop(obj, period=N)` copies the first key

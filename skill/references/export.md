@@ -26,8 +26,12 @@ went missing.
 
 ## Checks before handing over
 
-- `inspect`: no errors; scale applied (1, 1, 1); origin at the bottom centre for props; front facing -Y
-  (glTF turns that into +Z forward... check in the target: three.js models face +Z by default after import).
+- Draw calls: every separate mesh is one. Join static parts that share a material (`mesh.join`, after
+  `mesh.apply`), and keep apart only what moves on its own (a lid on its pivot, a wheel). A prop of 60 meshes
+  is heavy for the web; aim for a handful.
+- `inspect` on the source (not the export: glTF splits vertices, so an imported file always looks open):
+  no errors; scale applied (1, 1, 1); origin at the bottom centre for props; front facing -Y. The glTF
+  exporter turns Blender's -Y into +Z, so in three.js the model faces +Z: towards a default camera.
 - Triangle count fits the budget (`references/modelling.md`).
 - `look out.glb` renders the exported file itself: compare with the source sheet.
 - Names: meshes, materials and clips named for what they are (`Barrel`, `Iron`, `walk`), not `Cube.003`.

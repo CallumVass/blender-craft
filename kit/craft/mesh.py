@@ -137,8 +137,9 @@ def lathe(name, profile, segments=32, at=(0, 0, 0), mat=None, coll=None, close=T
 
 
 def extrude(name, outline, depth, at=(0, 0, 0), mat=None, coll=None, axis="Z"):
-    """Extrude a closed 2D outline [(x, y), ...] by `depth` along `axis` ('Z' up; 'Y' for a shape seen
-    from the front, such as a sign, a blade or a gear in profile)."""
+    """Extrude a closed 2D outline [(x, y), ...] by `depth` along `axis`, centred on that axis for X and Y:
+    'Z' (outline on the ground, extruded up), 'Y' (outline seen from the front, x right and y up: signs,
+    blades, gears), 'X' (outline seen from the side, given as (y, z): arched lids, rockers)."""
     bm = bmesh.new()
     bottom = [bm.verts.new((x, y, 0)) for x, y in outline]
     face = bm.faces.new(bottom)
@@ -152,6 +153,12 @@ def extrude(name, outline, depth, at=(0, 0, 0), mat=None, coll=None, axis="Z"):
     if axis == "Y":
         bmesh.ops.rotate(bm, verts=bm.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(90), 3, "X"))
         bmesh.ops.translate(bm, vec=(0, depth / 2, 0), verts=bm.verts)
+    elif axis == "X":
+        # Outline (u, v) becomes (y, z); extruded along +X, then centred.
+        for v in bm.verts:
+            u, w, d = v.co
+            v.co = (d - depth / 2, u, w)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return _obj(name, bm, at, coll, mat)
 
 
@@ -228,13 +235,17 @@ def finish(obj, bevel=0.02, segments=3, angle=35, weighted=True, profile=0.5):
     shading by angle, and weight the normals so flat faces stay flat.
 
     `bevel` is in metres (an edge on a real object is rarely sharper than a few millimetres; stylised
-    and game props read better with 2-5% of the part's size). `angle` is the edge angle in degrees
+    and game props read better with 2-5% of the part's size). It's capped at 30% of the part's
+    thinnest side, so thin plates and straps don't fold over. `angle` is the edge angle in degrees
     above which an edge is beveled and kept sharp.
     """
     apply_scale(obj)
     me = obj.data
     me.shade_smooth()
     me.set_sharp_from_angle(angle=math.radians(angle))
+    # A bevel wider than about a third of the thinnest side folds over itself (zero-area faces).
+    thinnest = min(d for d in obj.dimensions if d > 1e-6) if any(d > 1e-6 for d in obj.dimensions) else 0
+    bevel = min(bevel, thinnest * 0.3) if thinnest else bevel
     if bevel > 0:
         b = obj.modifiers.new("Bevel", "BEVEL")
         b.width = bevel
@@ -323,8 +334,10 @@ def boolean(obj, cutter, operation="DIFFERENCE", hide=True):
     return obj
 
 
-def apply(obj):
-    """Apply every modifier: the evaluated mesh becomes the object's own mesh."""
+def apply(obj, remove_cutters=True):
+    """Apply every modifier: the evaluated mesh becomes the object's own mesh. Boolean cutters that
+    nothing else uses are deleted (with `remove_cutters`), so none is left lying in the scene."""
+    cutters = [m.object for m in obj.modifiers if m.type == "BOOLEAN" and m.object] if remove_cutters else []
     deps = bpy.context.evaluated_depsgraph_get()
     me = bpy.data.meshes.new_from_object(obj.evaluated_get(deps), preserve_all_data_layers=True,
                                          depsgraph=deps)
@@ -333,6 +346,10 @@ def apply(obj):
     obj.data = me
     if old.users == 0:
         bpy.data.meshes.remove(old)
+    for cutter in cutters:
+        still_used = any(m.type == "BOOLEAN" and m.object == cutter for o in bpy.data.objects for m in o.modifiers)
+        if not still_used:
+            bpy.data.objects.remove(cutter)
     return obj
 
 
@@ -346,8 +363,9 @@ def apply_scale(obj):
 
 
 def join(objects, name=None):
-    """Join meshes into the first one (their materials come along). Joins apply nothing: modifiers on
-    the others are lost, so `apply()` them first if they matter."""
+    """Join meshes into the first one, keeping where each sits (object transforms are handled) and their
+    materials. Modifiers on the others are lost, so `apply()` them first. For web and game assets,
+    join static parts that share a material: every separate mesh is a draw call."""
     target = objects[0]
     with bpy.context.temp_override(active_object=target, selected_editable_objects=objects,
                                    selected_objects=objects):

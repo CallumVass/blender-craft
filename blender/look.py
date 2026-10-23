@@ -600,8 +600,12 @@ def animate(studio, actions, size, files, info):
             preview.__enter__()
         try:
             total = list(range(lo, hi + 1)) or [lo]
-            picks = sorted({int(round(f)) for f in np.linspace(lo, hi, min(nframes, len(total)))})
-            fit_frames = sorted({int(round(f)) for f in np.linspace(lo, hi, min(len(total), max(nframes, 12)))})
+            if isinstance(nframes, list):  # frames asked for by number, e.g. the poses that matter
+                picks = sorted({int(f) for f in nframes if lo <= f <= hi}) or [int(lo)]
+            else:
+                picks = sorted({int(round(f)) for f in np.linspace(lo, hi, min(nframes, len(total)))})
+            count = len(nframes) if isinstance(nframes, list) else nframes
+            fit_frames = sorted({int(round(f)) for f in np.linspace(lo, hi, min(len(total), max(count, 12)))})
             body = sample_points(fit_frames, False)
             studio.set_stage(body.min(0), body.max(0))  # floor at the action's lowest point
             pts = sample_points(fit_frames) if studio.refs else body
