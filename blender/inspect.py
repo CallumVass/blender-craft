@@ -197,8 +197,12 @@ def inspect_object(ob, dg):
                 warns.append(f"{name}: faces use material slot {int(idx.max())} but there are only "
                              f"{len(mats)} slot(s)")
         if d["ngons"]:
-            warns.append(f"{name}: {d['ngons']} n-gon(s) (5+ sides; triangulate or fix before rigging/export "
-                         "if they will deform)")
+            # An n-gon only hurts where the surface bends: on a skinned or subdivided mesh. A flat cylinder
+            # cap on a rigid part is fine, and warning about it teaches whoever reads this to skip warnings.
+            bends = any(m.type in ("ARMATURE", "SUBSURF") for m in ob.modifiers)
+            (warns if bends else notes).append(
+                f"{name}: {d['ngons']} n-gon(s) (5+ sides)" + (" on a mesh that deforms or subdivides: "
+                "make them quads" if bends else ""))
         if d["overshared_edges"]:
             warns.append(f"{name}: {d['overshared_edges']} edge(s) shared by 3+ faces (non-manifold)")
         if d["boundary_edges"]:

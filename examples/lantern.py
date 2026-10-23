@@ -36,8 +36,9 @@ for i, (x, y) in enumerate(((0.085, 0), (-0.085, 0), (0, 0.085), (0, -0.085))):
     bar = mesh.cylinder(f"Bar{i}", radius=0.007, depth=0.21, verts=12, at=(x, y, 0.05), mat=iron)
     bars.append(bar)
 
-handle = mesh.sweep("Handle", [(-0.045, 0, 0.36), (-0.06, 0, 0.47), (0, 0, 0.56), (0.06, 0, 0.47),
-                               (0.045, 0, 0.36)], radius=0.008, mat=iron)
+# The handle's feet sink into the cap's shoulder, so it's fixed to it rather than floating beside it.
+handle = mesh.sweep("Handle", [(-0.05, 0, 0.325), (-0.062, 0, 0.42), (-0.045, 0, 0.52), (0, 0, 0.555),
+                               (0.045, 0, 0.52), (0.062, 0, 0.42), (0.05, 0, 0.325)], radius=0.008, mat=iron)
 ring = mesh.torus("Ring", major=0.025, minor=0.006, at=(0, 0, 0.585), mat=iron)
 ring.rotation_euler = (1.5708, 0, 0)
 wick = mesh.cylinder("Wick", radius=0.004, depth=0.03, verts=8, at=(0, 0, 0.06), mat=iron)

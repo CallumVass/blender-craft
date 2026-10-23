@@ -155,24 +155,26 @@ def bumps(m, strength=0.2, scale=40.0, detail=8.0, distance=0.01, space="object"
     return m
 
 
-def grain(m, color2=None, scale=(1.0, 1.0, 12.0), strength=0.6, axis_space="object"):
-    """Wood grain: stretched noise bands mixed into the base colour. `scale` stretches the noise (the
-    big number is across the grain: grain runs along the axis with the small numbers)."""
+def grain(m, along="Z", density=12.0, color2=None, strength=0.6):
+    """Wood grain: lines that run along the object's local `along` axis (build long parts along their
+    local Z, or say which axis is long), `density` lines per metre-ish, mixed into the base colour."""
     nt = m.node_tree
     b = bsdf(m)
     base_link = b.inputs["Base Color"].links[0].from_socket if b.inputs["Base Color"].links else None
     base = tuple(b.inputs["Base Color"].default_value)
+    across = next(a for a in "XYZ" if a != along)
     mapping = nt.nodes.new("ShaderNodeMapping")
     mapping.location = (-1050, 500)
-    mapping.inputs["Scale"].default_value = scale
-    nt.links.new(_coords(nt, axis_space), mapping.inputs["Vector"])
+    mapping.inputs["Scale"].default_value = tuple(0.15 if a == along else 1.0 for a in "XYZ")
+    nt.links.new(_coords(nt, "object"), mapping.inputs["Vector"])
     wave = nt.nodes.new("ShaderNodeTexWave")
     wave.location = (-850, 500)
     wave.wave_type = "BANDS"
-    wave.bands_direction = "Z"
-    wave.inputs["Scale"].default_value = 2.0
-    wave.inputs["Distortion"].default_value = 6.0
+    wave.bands_direction = across
+    wave.inputs["Scale"].default_value = density
+    wave.inputs["Distortion"].default_value = 4.0
     wave.inputs["Detail"].default_value = 3.0
+    wave.inputs["Detail Scale"].default_value = 1.5
     nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
     mix = nt.nodes.new("ShaderNodeMix")
     mix.location = (-300, 400)

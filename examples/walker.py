@@ -15,7 +15,7 @@ from craft import anim, mat, mesh, rig, scene
 scene.reset(fps=24, frames=(1, 24))
 
 wood = mat.grain(mat.vary(mat.pbr("Beech", "#c89a68", rough=0.45, coat=0.3), amount=0.12, scale=3),
-                 scale=(1, 1, 14), strength=0.35)
+                 along="Z", density=10, strength=0.3)  # limbs are built along their local Z
 joint = mat.vary(mat.pbr("Joint", "#7a5536", rough=0.4, coat=0.3), amount=0.1)
 
 arm = rig.biped("Mannequin", height=1.8)
@@ -61,6 +61,7 @@ for bname in [b.name for b in bones]:
         a, b = bone_ends(bname)
         head = mesh.sphere("Head", radius=0.11, at=(a + b) / 2 + Vector((0, 0, 0.01)), mat=wood)
         head.scale = (0.85, 0.95, 1.12)
+        mesh.apply_scale(head)
         head.data.shade_smooth()
         rig.attach(head, arm, bname)
         continue

@@ -1,0 +1,52 @@
+# blender-craft
+
+Lets an agent make good-looking Blender models and animations from Python, and see what it made.
+
+An agent can't see a Blender window, and a script that runs isn't a model that looks right. blender-craft runs
+Blender headless, gives scripts a kit of helpers that produce finished-looking geometry and materials, and
+renders the result into pictures the agent reads: a contact sheet of views, a clay pass, a wireframe,
+animation filmstrips and onion skins. Then it critiques the pictures, fixes its script, and looks again.
+The `blender-craft` skill teaches that loop and the craft rules behind it.
+
+## Install
+
+```sh
+./install.sh
+```
+
+This links `blender-craft` into `~/.local/bin` and the skill into `~/.agents/skills` (read by Pi) and
+`~/.claude/skills`, then runs `doctor`. Blender comes from `$BLENDER`, `blender` on PATH, or the newest
+`C:\Program Files\Blender Foundation\Blender *\blender.exe` when run from WSL. `ffmpeg` is needed for videos.
+
+## Use
+
+Ask for a model or an animation ("make a 3D model of a…", "animate…", "make a .glb of…") and the skill takes
+over. By hand:
+
+```sh
+blender-craft run examples/lantern.py --save out/lantern.blend
+blender-craft look examples/lantern.py --anim all --onion --video
+blender-craft inspect out/lantern.blend
+blender-craft export examples/lantern.py --to out/lantern.glb
+blender-craft asset search brick --type textures && blender-craft asset get <id>
+blender-craft live examples/lantern.py      # code for the Blender MCP to run it in the open Blender
+```
+
+| Command | What it does |
+| --- | --- |
+| `run` | Runs a script in Blender with `--factory-startup` and the kit on `sys.path`; tracebacks show only the script's frames |
+| `look` | Studio light, auto-framed camera, five views, clay and wire passes, one `sheet.png`; per clip a filmstrip, onion skin and optional mp4 |
+| `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices, actions; exits 1 on errors |
+| `export` | glTF/GLB, FBX or OBJ with sane options, then re-imports the file and compares |
+| `asset` | Poly Haven (CC0) textures, HDRIs and models into `~/.cache/blender-craft` |
+| `live` | Prints Python for the Blender MCP's `execute_blender_code`, to run the same script in the open Blender |
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `bin/blender-craft` | The CLI (Python, stdlib only) |
+| `blender/` | What runs inside Blender: `bootstrap.py`, `look.py`, `inspect.py`, `export.py`; and `polyhaven.py` (runs outside) |
+| `kit/craft/` | The helpers scripts import: `scene`, `mesh`, `mat`, `light`, `anim`, `rig`, `assets`, `render`, `load` |
+| `examples/` | Worked scripts: `lantern.py` (lathe, sweep, worn metal, glass, glow, a loop), `walker.py` (biped rig, rigid parts, walk and idle clips) |
+| `skill/` | `SKILL.md` and `references/` (modelling, look and light, animation, export, Blender 5 API notes) |

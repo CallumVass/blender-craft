@@ -106,7 +106,12 @@ def lathe(name, profile, segments=32, at=(0, 0, 0), mat=None, coll=None, close=T
     """
     bm = bmesh.new()
     rings = []
-    for r, z in profile:
+    points = []
+    for r, z in profile:  # coincident points would leave loose and doubled vertices
+        r = 0.0 if r <= 1e-6 else r
+        if not points or abs(points[-1][0] - r) > 1e-6 or abs(points[-1][1] - z) > 1e-6:
+            points.append((r, z))
+    for r, z in points:
         if r <= 1e-6:
             rings.append([bm.verts.new((0, 0, z))])
             continue
@@ -186,6 +191,13 @@ def sweep(name, points, radius=0.05, profile_sides=12, smooth=True, at=(0, 0, 0)
     bpy.data.objects.remove(tmp)
     bpy.data.curves.remove(cu)
     me.name = name
+    # The curve's caps come out as separate faces: weld them on and point every face outwards.
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(me)
+    bm.free()
     obj = bpy.data.objects.new(name, me)
     obj.location = at
     scene.link(obj, coll)
