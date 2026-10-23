@@ -47,22 +47,24 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   them rigidly instead.
 - `rig.biped(height)` gives a humanoid skeleton facing -Y with `.L/.R` names (`hips`, `spine`, `chest`, `neck`,
   `head`, `shoulder`, `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`). Bone rotations from
-  `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: X bends most
-  joints forward and back, which is what a walk needs.
+  `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: positive X swings a
+  thigh or upper arm backward and bends the knee; negative X brings a limb forward; positive X on the spine
+  leans forward. The `hips` bone points up, so its local Y is world up (bob it with `location` y).
 - IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`, then `anim.bake()` before export.
 
 ## A walk cycle (biped, 24 frames)
 
-| Frame | Pose | Thigh L / R (X°) | Shin L / R (X°) | Hips z |
+| Frame | Pose | Thigh L / R (X°) | Shin L / R (X°) | Hips height (1.8 m figure) |
 | --- | --- | --- | --- | --- |
-| 1 | contact: L heel forward | -25 / 20 | 5 / 10 | low (-0.02) |
-| 4 | down: weight on L | -15 / 5 | 20 / 40 | lowest (-0.04) |
-| 7 | passing: R swings past | 0 / -10 | 5 / 60 | high (+0.01) |
-| 10 | up: L pushes off | 15 / -20 | 10 / 30 | highest (+0.02) |
-| 13 | contact: R heel forward | 20 / -25 | 10 / 5 | low (-0.02) |
+| 1 | contact: L heel forward | -25 / 20 | 5 / 10 | -0.07 (spread legs reach less far down) |
+| 4 | down: weight on L | -15 / 5 | 20 / 40 | -0.05 |
+| 7 | passing: R swings past | 0 / -10 | 5 / 60 | about 0 (standing leg straight) |
+| 10 | up: L pushes off | 15 / -20 | 10 / 30 | -0.03 (L heel lifts) |
+| 13 | contact: R heel forward | 20 / -25 | 10 / 5 | -0.07 |
 | 13–24 | mirror of 1–12 | | | |
 
-Arms swing opposite the legs (upper arm ±15–20°, forearm bent 10–25° more on the back swing), the chest
+Scale the heights with the figure, then check the side view: the planted foot must touch z=0 on every
+key, or the walk floats. Arms swing opposite the legs (upper arm ±15–20°, forearm bent 10–25° more on the back swing), the chest
 counter-rotates a few degrees in z, and the hips roll a little towards the standing leg. A walk in place for a
 game: keep the root still; the engine moves the character. Feet slide if the stride doesn't match the game's
 move speed: stride length per cycle = speed × cycle seconds.

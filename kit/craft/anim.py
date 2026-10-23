@@ -109,17 +109,20 @@ def ease(obj, interp="BEZIER", easing="AUTO", handles="AUTO_CLAMPED"):
 
 
 def loop(obj, period=None):
-    """Make `obj`'s current clip loop seamlessly: each curve gets its first key copied to the end
-    (at start + `period`, default the clip's frame range) and a Cycles modifier, so playback and
-    exports wrap without a hitch."""
+    """Make `obj`'s current clip loop seamlessly: each curve gets its first key copied one `period`
+    later (default: the clip's frame range) and a Cycles modifier, so playback and exports wrap
+    without a hitch. Key the cycle once, from the first frame up to the frame before it repeats."""
     act = obj.animation_data.action
     start, end = act.frame_range
     if period is not None:
         end = start + period
     for fc in fcurves(obj):
         first = fc.keyframe_points[0]
-        if abs(fc.keyframe_points[-1].co.x - end) > 1e-3:
-            kp = fc.keyframe_points.insert(end, first.co.y)
+        # Each curve repeats over the same period from its own first key, so offset keys (follow-through)
+        # stay offset across the seam.
+        seam = first.co.x + (end - start)
+        if abs(fc.keyframe_points[-1].co.x - seam) > 1e-3:
+            kp = fc.keyframe_points.insert(seam, first.co.y)
             kp.interpolation = first.interpolation
             kp.easing = first.easing
         if not any(m.type == "CYCLES" for m in fc.modifiers):

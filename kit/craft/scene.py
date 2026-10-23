@@ -64,6 +64,7 @@ def empty(name, at=(0, 0, 0), coll=None, size=0.25):
 
 def parent(child, par, keep_world=True):
     """Parent `child` to `par` without moving it on screen."""
+    bpy.context.view_layer.update()  # objects made a moment ago have a stale matrix_world until this
     world = child.matrix_world.copy()
     child.parent = par
     if keep_world:

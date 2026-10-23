@@ -91,6 +91,7 @@ def unweighted(obj):
 
 def attach(part, arm, bone):
     """Make `part` follow `bone` rigidly (no deformation), keeping where it is now."""
+    bpy.context.view_layer.update()  # a part made a moment ago has a stale matrix_world until this
     world = part.matrix_world.copy()
     part.parent = arm
     part.parent_type = "BONE"
