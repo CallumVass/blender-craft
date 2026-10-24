@@ -125,13 +125,16 @@ motion. Read `references/animation.md` before animating anything.
 
 For a 2D game with pre-rendered 3D art (Commandos, Age of Empires 2, Rise of Nations): build the model with the
 kit, `blender-craft sprites build.py`, read `preview/clip-*.png` and `preview/game.png`, fix the script, repeat.
-One `sprites.json` profile per game fixes the camera, scale, light, outline and facings, so every asset matches;
+One `sprites.json` profile per game fixes the camera, scale, light, outline, facings and look, so every asset matches;
+`style` is `rendered` (the lit render, reads as CG), or `painted`, `pixel`, `gouache`: repainted from the render's passes
+in flat hue-shifted tones with coloured sel-out lines, a lit edge and brush grain, like hand-made sprites;
 units turn through 8 facings, each action is a clip, buildings and tiles render once on the tile grid, and the
 command checks cropping, the ground point, feet sliding and the team mask, and prints the game speed that
 matches a walk and the source frames each clip samples (`iso.clip(...)` in the script sets a clip's frames, fps
 and loop; `frames="keys"` samples the keyed poses). `--zoom` writes a 6x close-up; `game.png` shows the unit in
 three team colours and, with `--with other.json`, beside other assets. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
-are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas.
+are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas. Model for the hand-made
+look too (irregular shapes, chunky silhouettes, a chosen colour per part) and hold key poses (`frames="keys"`).
 
 ## Live in the person's Blender (Blender MCP)
 

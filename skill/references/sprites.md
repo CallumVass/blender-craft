@@ -26,9 +26,11 @@ every asset of a game is rendered with one `sprites.json`, decided once and kept
 | `facings` | 8 | directions a unit turns through (1, 4, 8, 16) |
 | `sun` | azimuth 315, elevation 55 | where the light is in the picture: 0 up, 90 right, 315 upper left |
 | `look` | `AgX - Punchy`, exposure 0.5 | colour management |
-| `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette |
-| `style` | `painted` | or `pixel` |
+| `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette (the painted styles draw it in the part's own darkened colour) |
+| `style` | `rendered` | the look: `rendered`, `painted`, `pixel` or `gouache`, see Looks |
+| `paint` | none | knobs that change the style's preset, see Looks |
 | `shadow` | `baked` | or `separate`; `shadow_opacity` 0.5 |
+| `colors` | 24 | palette size of the `pixel` style |
 | `clips` | none | per clip name `{frames, fps, loop, moves}`, see Frames and fps |
 
 `--profile file.json`, else `./sprites.json` if it exists, else the defaults; the command prints which. Fields
@@ -82,6 +84,23 @@ Judge the 1x row of `game.png` first, 2x second. In order:
 - **Procedural materials are fine here.** `vary`, `bumps` and `wear` render through Cycles into the sprite;
   only glTF/FBX export loses them. Use them for stone, cloth and wood, within the detail limit above.
 
+## Make it look made by hand
+
+The paint stage can only repaint what the model gives it. Perfect primitives, dead-straight edges and even
+bevels say "program" however the tones are drawn.
+
+- **Irregular shapes:** `mesh.jitter(obj, 0.01)` on boxes, cylinders and stones; slight bends and taper on
+  limbs and posts; stones of different sizes and heights; spheres scaled a little unevenly (`mesh.blob`); a roof
+  that sags, a hood that droops, a hat tilted. Symmetry is for machines: shift the weight, cant the head.
+- **Chunky, exaggerated silhouettes:** bigger hands, boots and heads than real, a thick bow, overhangs and
+  steps that stick out. The silhouette is most of what a sprite says at 47 px.
+- **Colour-designed materials:** choose a local colour for every part, not a default grey: 6-8 colours for a
+  unit, neighbours differing in value, one saturated accent, the team colour on the biggest area. The painted
+  styles shade each part in its own ramp, so a good local colour is the whole design (`flat` 1 keeps exactly it).
+- **Lines come from parts:** split a model into separate objects where a painter would draw a line (belt, cuff,
+  collar, stone blocks); the painted styles draw them in the part's own dark colour. Skip texture detail under
+  4 cm: it is flattened or becomes noise.
+
 ## Frames and fps
 
 | Action | Frames | fps |
@@ -113,6 +132,13 @@ frames the clip has keys on. A clip that plays once and is sampled between its k
 it skipped: a shoot keyed on 1, 6, 11 ... sampled six times over 36 frames hits 1 and 36 only. `keys` is for
 those; for a loop use a count. The unit's cycle plays in `frames / fps` seconds, so a 24-frame walk at 8 frames
 and 10 fps takes 0.8 s, not 1 s.
+
+## Hold the key poses
+
+Hand animation holds strong poses and snaps between them: an even sample of smooth motion is another sign of
+a render. Key the extremes, `iso.clip(name, frames="keys", fps=...)`, and play them **on twos**: each pose is
+held for two ticks of a 12-15 fps game clock, so the clip's `fps` is 6-8 (a walk of 8 keyed poses at 6-8
+fps, a shoot of 6 at 6). Add a smear or an anticipation pose in the clip rather than more in-betweens.
 
 ## Poses that read on every frame
 
@@ -181,13 +207,42 @@ colour from **world-space** coordinates that are periodic every `tile_m`. `iso.p
 scale)` is a Noise Texture node that is; plain noise isn't, and shows seams. `iso.tile_plane` makes the plane.
 The command lays the tile out and compares the colour step across tile edges with the step inside a tile.
 
-## Painted or pixel
+## Looks: rendered, or painted by the paint stage
 
-- **painted** (default): Cycles with a few samples and the denoiser, anti-aliased, ink drawn at 2x and averaged
-  down. For the smooth hand-painted look of Commandos and AoE2.
-- **pixel:** rendered at 1x with no anti-aliasing, quantised to one `colors`-colour palette shared by every
-  frame of the asset, a one-pixel outline outside the silhouette. Use a smaller tile (32-48 px), simpler models
-  and `"outline": {"inner": false}` when limbs are only a few pixels wide: inner lines fill them.
+A lit render reads as CG: smooth gradients to black, one even outline, soft anti-aliased edges, no highlight dot,
+perfect shapes, evenly spaced motion. Hand-made sprites use two to four flat tones per material whose hue
+shifts (shadow cooler and richer, light warmer), a clear step between them, lines that are a darker version of
+the colour beside them (heavier away from the light, light or gone toward it), a bright edge on the lit side, a
+few specular dots, a little grain where tones meet, and crisp edges. `style` picks the look; every sprite of a
+game uses the same one.
+
+| `style` | What it is |
+| --- | --- |
+| `rendered` (default) | the lit, denoised, anti-aliased render with ink: smooth, physically based |
+| `painted` | 3 flat hue-shifted tones, sel-out lines, lit-edge pixel, specular dots, brush grain, one-pixel anti-aliasing: the AoE2 / Commandos target |
+| `pixel` | Dead Cells: painted at 1x, no anti-aliasing, dithered tone edges, hard shadows, one `colors`-colour palette (24) shared by the asset. Use a smaller tile (32-48 px) and simpler models for it |
+| `gouache` | 4 tones, paler and warmer, thin light lines, strong brush grain that mottles the colour: an illustrated look |
+
+The painted styles replace the model, mask and ink renders with one Cycles render per frame that writes a
+multilayer EXR (colour, normals, part ids, the key light alone, glossy, and the Team material as an AOV).
+`blender/paint.py` repaints it in numpy: deterministic, the same on every frame and facing, and the grain is
+anchored to each part's own coordinates so it moves with the part and never swims. Ground tiles (`--tile`) get
+the same tones, so ground and units match. The team mask comes from the same pass, so the recolour formula below
+works unchanged: shade steps show through the `Team` grey (keep it light), and the outline stays dark.
+
+`"paint": {...}` in the profile changes single knobs of the style (nested knobs merge; a typo is an error):
+
+| Knob | Meaning |
+| --- | --- |
+| `bands` 3, `cuts`, `soft` 0 | tones per material (2-4), where each starts in lit amount 0..1, and the width of the step (0 crisp, 0.15 painted) |
+| `shadow`, `light` | the ramps: `hue` degrees the tone turns toward (255 blue-violet, 50 warm yellow), by at most `shift` degrees, with `value` and `sat` multipliers |
+| `flat` 0.75 | pull each part toward its own average colour: 1 is one local colour per part, 0 keeps `vary` and `bumps` noise |
+| `turn` -45, `raise` -15, `cast` 3, `blur` 1, `ambient` 0.12 | the painted light is the sun turned and raised by these degrees (so the camera-facing left face is lit too); angle and rounding of the model's own cast shadows; shade lift from the sky |
+| `gain` 1.2 | brightness of every tone (the lit render has exposure and a punchy look; this stands in for them) |
+| `lines` | `sel` 1 coloured sel-out (0 flat outline colour), `dark` 0.36, `sat` 1.35, `heavy` extra px away from the light, `lit` share of the line kept toward the light, `inner` strength between parts, `folds` on sharp creases. `outline.on/thickness/inner` still switch them |
+| `rim` 0.6, `spec` 0.7, `spec_cut` 0.3 | the lit-edge pixel; specular dots and the glossy light they need |
+| `grain` | `ragged` moves tone edges, `tone` varies colour, `size` px, `stroke` length of brush strokes, `mode` brush or dither |
+| `ss` 2, `snap` 1, `edge` 2.5, `ground` 0.5, `floor` 0.07 | paint at this many times the size and average down; 1: each pixel keeps one painted tone (crisp, and hard shadows), 0 averages them; alpha crispness; tone spread of ground tiles; darkest value |
 
 ## Loading it
 

@@ -44,6 +44,8 @@ PAINT = {
     "soft": 0.0,  # width of the step between tones in lit amount: 0 is a crisp edge, 0.15 a painted one
     "flat": 0.75,  # pull each part's colour toward its own average: 0 keeps the render's noise, 1 is one flat colour
     "turn": -45.0,  # degrees the painted light is turned from the sun: the left face then catches light too
+    "raise": -15.0,  # degrees its elevation is changed: lower lights the camera-facing faces more
+    "gain": 1.2,  # brightness of all tones (the lit render has exposure and a punchy look; this stands in for them)
     "cast": 3.0,  # angle of the light casting the shadows on the model itself: small is a hard edge
     "blur": 1,  # px the model's own cast shadows are rounded by: small specks of shadow vanish
     "ambient": 0.12,  # sky light in the shade: up-facing shade is lighter than down-facing
@@ -71,10 +73,10 @@ STYLES = {  # preset -> overrides of PAINT; "rendered" is not painted at all: th
     "painted": {},
     "pixel": {"ss": 1, "flat": 1.0, "ambient": 0.1, "soft": 0.0, "spec": 1.0, "rim": 0.8,
               "grain": {"ragged": 0.1, "tone": 0.0, "size": 2.0, "mode": "dither"}},
-    "gouache": {"bands": 4, "soft": 0.1, "snap": 0, "flat": 0.55, "ambient": 0.18, "rim": 0.3, "spec": 0.35,
-                "shadow": {"hue": 265, "shift": 22, "value": 0.7, "sat": 1.05}, "light": {"hue": 55, "shift": 14, "value": 1.1, "sat": 0.8},
-                "lines": {"sel": 1.0, "dark": 0.55, "sat": 1.15, "heavy": 0.0, "lit": 0.2, "inner": 0.3, "folds": 0.0},
-                "grain": {"ragged": 0.2, "tone": 0.07, "size": 4.0, "stroke": 2.5, "mode": "brush"}},
+    "gouache": {"bands": 4, "snap": 1, "flat": 0.5, "ambient": 0.16, "rim": 0.4, "spec": 0.5, "gain": 1.15,
+                "shadow": {"hue": 270, "shift": 38, "value": 0.6, "sat": 1.25}, "light": {"hue": 48, "shift": 24, "value": 1.1, "sat": 1.0},
+                "lines": {"sel": 1.0, "dark": 0.5, "sat": 1.2, "heavy": 0.0, "lit": 0.1, "inner": 0.45, "folds": 0.0},
+                "grain": {"ragged": 0.16, "tone": 0.13, "size": 3.0, "stroke": 3.0, "mode": "brush"}},
 }
 AZIMUTH = 45.0  # camera azimuth (as in scene.orbit_point): the camera stands at +X, -Y, looking at the origin
 SNAP = 8  # cells and anchors are multiples of this many px

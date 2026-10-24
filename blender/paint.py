@@ -32,8 +32,8 @@ PASSES = ("use_pass_diffuse_color", "use_pass_diffuse_direct", "use_pass_glossy_
 WILD = 99999  # object index of parts that draw no lines (obj["ink"] = False)
 AOVS = (("orco", "COLOR"), ("team", "VALUE"))
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], np.float32) / 16.0
-CUTS = {2: [0.28], 3: [0.14, 0.58], 4: [0.09, 0.30, 0.62]}  # where each tone starts, in lit amount 0..1
-TONES = {2: [-1.0, 0.5], 3: [-1.0, 0.0, 0.8], 4: [-1.3, -0.5, 0.25, 0.9]}  # shadow (-) to light (+) steps of the ramp
+CUTS = {2: [0.25], 3: [0.12, 0.34], 4: [0.08, 0.20, 0.38]}  # where each tone starts, in lit amount 0..1
+TONES = {2: [-0.8, 0.35], 3: [-1.0, -0.4, 0.4], 4: [-1.0, -0.5, -0.05, 0.45]}  # shadow (-) to light (+) steps of the ramp
 
 
 # ---------------------------------------------------------------- scene: ids, AOVs, the ingredients render
@@ -41,7 +41,8 @@ TONES = {2: [-1.0, 0.5], 3: [-1.0, 0.0, 0.8], 4: [-1.3, -0.5, 0.25, 0.9]}  # sha
 
 def assign_ids(objs):
     """Give every geometry object a pass index (parts draw lines between them) and every material one, and return
-    {object index: size in metres} for the grain. Objects with ink = False are WILD: no line against anything."""
+    an array that maps an object index to its size in metres, for the grain. Objects with ink = False are WILD:
+    no line against anything."""
     sizes = {}
     n = 0
     for o in sorted(objs, key=lambda o: o.name):
@@ -55,7 +56,10 @@ def assign_ids(objs):
         sizes[n] = np.maximum(np.array(o.dimensions, np.float32), 0.02)
     for i, m in enumerate(sorted(bpy.data.materials, key=lambda m: m.name)):
         m.pass_index = i % 255 + 1
-    return sizes
+    table = np.ones((n + 1, 3), np.float32)
+    for k, v in sizes.items():
+        table[k] = v
+    return table
 
 
 def add_aovs():
@@ -124,10 +128,10 @@ def ingredients(prof, look, samples=8):
 
 
 def toon_light(prof, look):
-    """Unit vector from the ground toward the painted light: the profile's sun turned `turn` degrees, so the
-    camera-facing left face is lit as well as the top (a sun exactly upper-left leaves it edge-on)."""
-    p = iso.Profile.from_dict({**prof.to_dict(), "sun": {**prof.sun, "azimuth": (prof.sun["azimuth"] + look["turn"]) % 360}})
-    return iso.to_light(p)
+    """Unit vector from the ground toward the painted light: the profile's sun turned `turn` degrees and raised
+    by `raise`, so the camera-facing left face is lit as well as the top (a sun exactly upper-left leaves it edge-on)."""
+    sun = {"azimuth": (prof.sun["azimuth"] + look["turn"]) % 360, "elevation": min(max(prof.sun["elevation"] + look["raise"], 5), 89)}
+    return iso.to_light(iso.Profile.from_dict({**prof.to_dict(), "sun": sun}))
 
 
 # ---------------------------------------------------------------- reading a multilayer EXR
@@ -313,10 +317,7 @@ def surface_grain(look, prof, orco, pid, sizes):
     it moves with the part and never swims on screen. `brush` is noise stretched along the part's Z (strokes
     down limbs and walls), `dither` an ordered pattern one pixel big."""
     g = look["grain"]
-    dims = np.ones(pid.shape + (3,), np.float32)
-    for k, v in sizes.items():
-        dims[pid == k] = v
-    p = (orco - 0.5) * dims  # metres from the part's centre
+    p = (orco - 0.5) * sizes[np.minimum(pid, len(sizes) - 1)]  # metres from the part's centre
     step = max(g["size"], 0.3) / prof.px_per_m  # metres per grain
     p = p / step + (pid * 0.61803 % 1.0)[..., None] * np.array([37.0, 53.0, 71.0], np.float32)
     if g["mode"] == "dither":
@@ -411,7 +412,7 @@ def flatten(albedo, part, A, amount):
 def bands(look, albedo, lit):
     """The colour of each pixel: the ramp tone its lit amount falls in (a soft step if `soft`)."""
     n = look["bands"]
-    albedo = albedo * np.minimum(1.0, 0.8 / np.maximum(albedo.max(-1), 1e-3))[..., None]  # whites leave room for a light tone
+    albedo = albedo * np.minimum(1.0, 0.8 / np.maximum(albedo.max(-1), 1e-3))[..., None] * look["gain"]  # whites leave room for a light tone
     tones = [ramp(albedo, k, look) if k else albedo for k in TONES[n]]
     colour = tones[0]
     for cut, nxt in zip(look["cuts"] or CUTS[n], tones[1:]):
@@ -535,17 +536,19 @@ def tile_frame(exr, prof, look, cell):
     A = get(exr, "Combined")[..., 3] > 0.5
     albedo = srgb(get(exr, "Diffuse Color")[..., :3])
     mean = albedo[A].mean(0)
-    base = albedo + (mean - albedo) * look["flat"]
+    base = (albedo + (mean - albedo) * look["flat"]) * look["gain"]
     l = luma(albedo)
-    for _ in range(ss):  # tufts are noise at this size: keep the patches
+    for _ in range(2 * ss):  # tufts are noise at this size: keep the patches
         l = (np.roll(l, 1, 0) + 2 * l + np.roll(l, -1, 0)) / 4
         l = (np.roll(l, 1, 1) + 2 * l + np.roll(l, -1, 1)) / 4
     z = np.clip((l - l[A].mean()) / (2 * l[A].std() + 1e-4), -1, 1)
     y, x = np.mgrid[0:ch * ss, 0:cw * ss]
-    z = z + look["grain"]["ragged"] * 4 * (BAYER[(y // ss) & 3, (x // ss) & 3] - 0.5)
+    z = z + min(look["grain"]["ragged"], 0.1) * 1.5 * (BAYER[(y // ss) & 3, (x // ss) & 3] - 0.5)
     n = look["bands"]
     idx = np.clip(np.floor((z + 1) / 2 * n), 0, n - 1).astype(int)
-    colour = np.choose(idx[..., None], [ramp(base, k * look["ground"], look) if k else base for k in TONES[n]])
+    top = TONES[n][-1]  # the brightest ground tone is a unit's light tone: the ground is lit
+    ks = [(k - top) * look["ground"] + top for k in TONES[n]]
+    colour = np.choose(idx[..., None], [ramp(base, k, look) for k in ks])
     img, _ = pack(colour, A, np.zeros(A.shape, np.float32), A, ss, look, cell)
     return img
 
