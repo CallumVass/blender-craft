@@ -571,6 +571,13 @@ def _deform(obj, method, degrees, axis):
     with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj],
                                    selected_editable_objects=[obj]):
         bpy.ops.object.modifier_apply(modifier=mod.name)
+    bm = bmesh.new()  # slicing and deforming a handmade part can leave faces pointing in
+    bm.from_mesh(obj.data)
+    if all(len(e.link_faces) == 2 for e in bm.edges):  # "outward" only means something on a closed mesh
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
     return obj
 
 
