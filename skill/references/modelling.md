@@ -32,7 +32,7 @@ physics and every export.
   render look made rather than generated. `mesh.finish(obj, bevel=...)`: 1–3 mm on real-scale props, 2–5% of
   the part's size on stylised and game props.
 - **Thickness.** Nothing real is paper-thin: walls, cloth, leaves, panels get `mesh.solidify()`.
-- **Break regularity** on handmade and natural things: `mesh.jitter()` on boards, stones and bricks; random
+- **Break regularity** on handmade and natural things: `mesh.handmade()` on every part (see Hand-made shapes), `mesh.jitter()` on boards, stones and bricks; random
   small rotations and scale (±3–8%) on repeated parts; `mesh.displace()` on rocks and ground.
 - **Stylised means exaggerated, not simplified.** Push proportions (chunky, oversized hands, heavy tops,
   thick timbers about twice true thickness), keep the bevels, and keep material variation.
@@ -40,6 +40,24 @@ physics and every export.
   buried on purpose. The lowest point sits on z=0.
 - **Seen faces.** Put the detail where the camera looks. A game prop seen from one angle needs little on its
   back.
+
+## Hand-made shapes
+
+Boxes, capsules and spheres read as programmer art even when beveled and textured. Order for every part:
+**build, `handmade`, turn or place it, `finish`** (handmade works in the part's own axes, z up, and its bottom
+stays put).
+
+| Helper | Use |
+| --- | --- |
+| `mesh.handmade(obj, amount, seed)` | any built part: slices flat faces, adds a wobble along the normals (about 2% of the part's size at 1), a slight lean, uneven taper and unmatched corners. 0.3-0.6 for characters and small parts, 1 for walls and props, 1.5-2.5 for rough stone. A `seed` per part, so no two match |
+| `mesh.loft(name, a, b, [(t, w, d, roundness)])` | limbs with a calf or thigh, a torso wider at the chest than the waist, a flaring hem, a boot, a head: a capped tube through cross-sections (0 = rounded box, 1 = ellipse). Overlap the ends into the neighbour so no bubble joint shows |
+| `mesh.stone`, `mesh.plank` | footings, walls, steps; timbers, fences, floors, doors: each its own `seed` and size, laid with joints that don't line up |
+| `mesh.bend`, `mesh.twist` | a sagging ridge or roof (-6 to -12 degrees on Y, every part of the roof alike), a slouched pack or hat (15-35 on X), a warped board (twist 2-6) |
+| `mesh.finish(..., uneven=0.5)` | bevels of different widths along each edge: worn unevenly |
+
+Lean, sag and bulge are worth more than wobble: a wavering silhouette and wavering band edges read, noise does
+not (the painted sprite style turns shading into flat bands, so too much wobble gives speckled bands). Check at
+the final size.
 
 ## Which technique
 

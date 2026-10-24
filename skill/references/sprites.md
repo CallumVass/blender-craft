@@ -90,7 +90,7 @@ Judge the 1x row of `game.png` first, 2x second. In order:
 The paint stage can only repaint what the model gives it. Perfect primitives, dead-straight edges and even
 bevels say "program" however the tones are drawn.
 
-- **Irregular shapes:** `mesh.jitter(obj, 0.01)` on boxes, cylinders and stones; slight bends and taper on
+- **Irregular shapes:** `mesh.handmade(obj, 0.5)` on every part (a lean, a wobble, unmatched corners), `mesh.loft` for limbs, torsos and boots, `mesh.stone` and `plank` for walls and timbers, `mesh.bend` for a sagging roof or slouched pack (see `modelling.md`; `examples/iso_soldier.py` and `iso_house.py`); `mesh.jitter(obj, 0.01)` on boxes, cylinders and stones; slight bends and taper on
   limbs and posts; stones of different sizes and heights; spheres scaled a little unevenly (`mesh.blob`); a roof
   that sags, a hood that droops, a hat tilted. Symmetry is for machines: shift the weight, cant the head.
 - **Chunky, exaggerated silhouettes:** bigger hands, boots and heads than real, a thick bow, overhangs and
