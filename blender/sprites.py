@@ -1223,17 +1223,19 @@ def footprint_of(pts, prof, marked):
     return fp
 
 
-def laydown(tile, cols, rows):
-    """The tile repeated on the isometric lattice: odd rows shifted half a tile, each row half a tile's
-    height down. Returns the RGBA canvas and the number of the tile each pixel came from (-1: none)."""
-    ch, cw = tile.shape[:2]
+def laydown(tiles, cols, rows):
+    """The tiles (a list of variants) laid out at random on the isometric lattice: odd rows shifted half a tile,
+    each row half a tile's height down. Returns the RGBA canvas and the number of the cell each pixel came
+    from (-1: none)."""
+    ch, cw = tiles[0].shape[:2]
     canvas = np.zeros(((rows + 1) * ch // 2, cols * cw + cw // 2, 4), np.uint8)
     ids = -np.ones(canvas.shape[:2], int)
-    on = tile[:, :, 3] > 0
+    pick = np.random.default_rng(7).integers(len(tiles), size=(rows, cols))
+    on = tiles[0][:, :, 3] > 0
     for r in range(rows):
         for c in range(cols):
             x, y = c * cw + (cw // 2 if r % 2 else 0), r * (ch // 2)
-            canvas[y:y + ch, x:x + cw][on] = tile[on]
+            canvas[y:y + ch, x:x + cw][on] = tiles[pick[r, c]][on]
             ids[y:y + ch, x:x + cw][on] = r * cols + c
     return canvas, ids
 
@@ -1246,22 +1248,31 @@ def tile_main(prof, out, name):
     prof_flat = iso.Profile.from_dict({**prof.to_dict(), "outline": {**prof.outline, "on": False}})
     ground = setup_render(prof_flat, cell, anchor, tmp)
     ground.hide_render = True
+    n = int(spec.get("variants") or prof.variants)
+    seeds = [nd for m in bpy.data.materials if m.use_nodes for nd in m.node_tree.nodes if nd.name.split(".")[0] == "TileSeed"]
+    if n > 1 and not seeds:
+        warns.append(f"--variants {n}: no material uses iso.tile_seed (iso.variant_noise), so the {n} tiles come out identical")
     t = time.time()
-    arr = render_to_array(os.path.join(tmp, "tile.png"))
+    arrs = []
+    for v in range(n):
+        for nd in seeds:
+            nd.outputs[0].default_value = v  # the variant's seed
+        arrs.append(render_to_array(os.path.join(tmp, "tile.png")))
     shutil.rmtree(tmp, ignore_errors=True)
     cw, ch = cell
     render_s = time.time() - t
     y, x = np.mgrid[0:ch, 0:cw]
     inside = (np.abs(x + 0.5 - cw / 2) / (cw / 2) + np.abs(y + 0.5 - ch / 2) / (ch / 2)) < 1  # never exactly on an edge: tiles meet with no gap or overlap
-    arr[:, :, 3] = np.where(inside, 255, 0)
-    arr[~inside] = 0
+    for arr in arrs:
+        arr[:, :, 3] = np.where(inside, 255, 0)
+        arr[~inside] = 0
     if prof.style == "pixel":
-        q, _ = quantise([arr], prof.colors)
-        arr = q[0]
+        arrs, _ = quantise(arrs, prof.colors)
     os.makedirs(os.path.join(out, "preview"), exist_ok=True)
-    write_png(os.path.join(out, name + ".png"), arr)
+    pos, size = layout(1, [n], cell)
+    write_png(os.path.join(out, name + ".png"), pack({(0, i): a for i, a in enumerate(arrs)}, pos, size, cell))
     # seams: colour jumps between neighbouring pixels of different tiles, against those inside one tile
-    canvas, ids = laydown(arr, 6, 10)
+    canvas, ids = laydown(arrs, 8, 14)
     rgb = canvas[:, :, :3].astype(int)
     same, cross = [], []
     for d, i in ((np.abs(np.diff(rgb, axis=1)).sum(-1), (ids[:, :-1], ids[:, 1:])),
@@ -1270,28 +1281,32 @@ def tile_main(prof, out, name):
         same.append(d[both & (i[0] == i[1])])
         cross.append(d[both & (i[0] != i[1])])
     same, cross = np.concatenate(same), np.concatenate(cross)
-    say(f"tile seams: mean colour step {same.mean():.1f} inside a tile, {cross.mean():.1f} across tile edges")
+    say(f"tile seams: mean colour step {same.mean():.1f} inside a tile, {cross.mean():.1f} across tile edges"
+        + (f" (a random mix of {n} variants)" if n > 1 else ""))
     if cross.mean() > 2 * same.mean() + 4:
         warns.append(f"tile: pixels across tile edges differ {cross.mean():.1f} on average against {same.mean():.1f} inside a tile: "
-                     "the tile shows seams (use iso.periodic_noise for anything that varies across the ground)")
+                     "the tile shows seams (use iso.periodic_noise, or iso.variant_noise for variants, for anything that varies across the ground)")
     canvas = canvas[ch // 2:-(ch // 2), cw // 2:-(cw // 2)]  # the part where every pixel has a tile
     view = np.zeros((canvas.shape[0] + 24, canvas.shape[1] + 16, 3), np.float32) + 0.15
     blend(view, canvas, 8, 20)
-    text_at(view, "TILE LAID OUT AT 1X, THEN 2X", 8, 6, 1, (1, 1, 1))
+    text_at(view, "TILE LAID OUT AT 1X, THEN 2X" if n == 1 else f"{n} VARIANTS IN A RANDOM MIX AT 1X, THEN 2X", 8, 6, 1, (1, 1, 1))
     big = np.zeros((canvas.shape[0] * 2 + 16, canvas.shape[1] * 2 + 16, 3), np.float32) + 0.15
     blend(big, up(canvas, 2), 8, 8)
     pad = np.zeros((view.shape[0], big.shape[1] - view.shape[1], 3), np.float32) + 0.15
     write_png(os.path.join(out, "preview", "tile.png"),
               to_rgba(np.concatenate([np.concatenate([view, pad], axis=1), big], axis=0)))
-    frame = {"frame": {"x": 0, "y": 0, "w": cw, "h": ch}, "rotated": False, "trimmed": False,
-             "spriteSourceSize": {"x": 0, "y": 0, "w": cw, "h": ch}, "sourceSize": {"w": cw, "h": ch},
-             "anchor": {"x": 0.5, "y": 0.5}}
+    frames, names = {}, [f"tile/{i}" for i in range(n)] if n > 1 else ["tile"]
+    for i, fname in enumerate(names):
+        x, y = pos[(0, i)]
+        frames[fname] = {"frame": {"x": x, "y": y, "w": cw, "h": ch}, "rotated": False, "trimmed": False,
+                         "spriteSourceSize": {"x": 0, "y": 0, "w": cw, "h": ch}, "sourceSize": {"w": cw, "h": ch},
+                         "anchor": {"x": 0.5, "y": 0.5}}
     meta = {"app": "blender-craft", "version": "1", "image": name + ".png", "format": "RGBA8888",
-            "size": {"w": cw, "h": ch}, "scale": "1",
+            "size": {"w": size[0], "h": size[1]}, "scale": "1",
             "craft": {"kind": "tile", "tile_px": prof.tile_px, "tile_m": prof.tile_m, "px_per_m": round(prof.px_per_m, 4),
-                      "style": prof.style, "profile": prof.to_dict()}}
-    dump_json(os.path.join(out, name + ".json"), {"frames": {"tile": frame}, "animations": {}, "meta": meta})
-    say(f"{name}: tile {cw}x{ch}, render {render_s:.1f}s, total {time.time() - T0:.1f}s")
+                      "style": prof.style, "variants": n, "profile": prof.to_dict()}}
+    dump_json(os.path.join(out, name + ".json"), {"frames": frames, "animations": {"tile": names} if n > 1 else {}, "meta": meta})
+    say(f"{name}: {n} tile(s) {cw}x{ch}, render {render_s:.1f}s, total {time.time() - T0:.1f}s")
     return {"files": [name + ".png", name + ".json", "preview/tile.png"], "gifs": []}
 
 

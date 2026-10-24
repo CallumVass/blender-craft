@@ -384,6 +384,7 @@ def cmd_sprites(argv):
         "facings": take(argv, "--facings", None, int),
         "mirror": take_bool(argv, "--mirror"),
         "tile": take_bool(argv, "--tile"),
+        "variants": take(argv, "--variants", None, int),
         "zoom": take_optional(argv, "--zoom"),
     }
     others = take_many(argv, "--with")
@@ -406,6 +407,8 @@ def cmd_sprites(argv):
         prof = iso.Profile.from_dict(data)
     except (ValueError, json.JSONDecodeError) as e:
         fail(f"profile {profile_path}: {e}")
+    if spec["variants"] is not None and not (spec["tile"] and 1 <= spec["variants"] <= 64):
+        fail("--variants N (1-64) goes with --tile")
     if spec["facings"] is not None and spec["facings"] not in iso.NAMES:
         fail(f"--facings must be one of {', '.join(map(str, sorted(iso.NAMES)))}")
     source = os.path.abspath(profile_path) if profile_path else "defaults"
@@ -518,7 +521,7 @@ HELP = {
                          Fields (all optional): tile_px 64, tile_m 1.5, elevation 30, facings 8,
                          sun {azimuth 315, elevation 55}, look {look "AgX - Punchy", exposure 0.5},
                          outline {on, thickness 1.0, color}, style painted|pixel, shadow baked|separate,
-                         shadow_opacity 0.5, colors 24 (pixel palette), clips {name: {frames, fps, loop, moves}}
+                         shadow_opacity 0.5, colors 24 (pixel palette), variants 1 (tiles), clips {name: {frames, fps, loop, moves}}
   --clips walk,idle      which actions, in this order (default: all, by name)
   --frames 8 | walk=8,idle=4 | shoot=keys   how many frames of each clip, spread evenly (default by name: idle 4,
                          walk 8, attack/shoot 6, death 6, else 8), or `keys` for exactly the clip's keyed
@@ -538,7 +541,10 @@ HELP = {
   --mirror               render S..N and flip for the other facings: only for symmetric models (a rifle in
                          the right hand ends up in the left). The light is made symmetric so the flip is exact:
                          sun azimuth 0 (up-screen, overriding the profile's) and a rim each side
-  --tile                 render a ground material (iso.tile_plane) as one seamless diamond tile
+  --tile                 render a ground material (iso.tile_plane) as a seamless diamond tile
+  --variants N           with --tile: N tiles (frames tile/0..N-1) that differ by seed but meet each other on every
+                         edge, if the material uses iso.variant_noise; the preview lays out a random mix
+                         (or the profile's `variants`)
   --name id              file stem (default: the script's); --to dir  output folder (default sprites/<id>/
                          beside the script)
   Writes <id>.png, <id>.team.png (when a material named Team exists), <id>.shadow.png (shadow "separate"),

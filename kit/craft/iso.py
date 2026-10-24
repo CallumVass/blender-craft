@@ -59,6 +59,7 @@ class Profile:
     shadow: str = "baked"  # "baked" into the colour sheet, or "separate" in <id>.shadow.png
     shadow_opacity: float = 0.5  # how dark the shadow is where it falls (black at this alpha), baked or separate
     colors: int = 24  # palette size of the pixel style
+    variants: int = 1  # ground tiles rendered per `--tile` (a sheet of seamless variants); `--variants N` beats this
     # Per clip name, overrides of the name-based defaults: {"shoot": {"frames": "keys", "fps": 12, "loop": false,
     # "moves": false}}. A script's `iso.clip(...)` beats these, and the command line beats both.
     clips: dict = field(default_factory=dict)
@@ -105,6 +106,8 @@ class Profile:
             raise ValueError(f'style must be "painted" or "pixel", not {self.style!r}')
         if self.shadow not in ("baked", "separate"):
             raise ValueError(f'shadow must be "baked" or "separate", not {self.shadow!r}')
+        if isinstance(self.variants, bool) or not isinstance(self.variants, int) or not 1 <= self.variants <= 64:
+            raise ValueError(f"variants must be a whole number from 1 to 64, not {self.variants!r}")
         if self.tile_px < 8 or self.tile_px % 2:
             raise ValueError("tile_px must be an even number of at least 8")
         if self.tile_m <= 0 or not 10 <= self.elevation <= 80 or not 5 <= self.sun["elevation"] <= 89:
@@ -392,3 +395,65 @@ def periodic_noise(nt, profile, scale=1.0, detail=2.0, roughness=0.5):
     nt.links.new(comb.outputs[0], noise.inputs["Vector"])
     nt.links.new(trig("Y", "SINE"), noise.inputs["W"])
     return noise
+
+
+def tile_seed(nt):
+    """The Value node (one per node tree) that `blender-craft sprites --tile --variants N` sets to 0, 1, ... N-1 for
+    each tile it renders: wire anything that should differ between variants to its output."""
+    for node in nt.nodes:
+        if node.name.split(".")[0] == "TileSeed":
+            return node
+    node = nt.nodes.new("ShaderNodeValue")
+    node.name = node.label = "TileSeed"
+    return node
+
+
+def variant_noise(nt, profile, scale=1.0, detail=2.0, roughness=0.5, amount=1.0, fade=0.5):
+    """A Fac socket of noise that tiles with itself and with every other variant of the tile. Where a tile
+    meets its neighbour the value is `periodic_noise`, the same for all variants, so any two tiles match. Inside
+    it blends into plain noise seeded by `tile_seed`, with the same feature size, so variants differ: `amount`
+    0-1 is how far (1 replaces the shared noise completely in the middle), `fade` the share of the tile's
+    half-width, from each edge, over which it eases in (the slope is zero at the edge, so bumps meet too)."""
+    shared = periodic_noise(nt, profile, scale, detail, roughness)
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    seed = tile_seed(nt)
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.noise_dimensions = "4D"
+    noise.inputs["Scale"].default_value = 2 * math.pi * scale / profile.tile_m  # as many features per metre as periodic_noise has
+    noise.inputs["Detail"].default_value = detail
+    noise.inputs["Roughness"].default_value = roughness
+    nt.links.new(geo.outputs["Position"], noise.inputs["Vector"])
+    mul = nt.nodes.new("ShaderNodeMath")
+    mul.operation = "MULTIPLY"
+    mul.inputs[1].default_value = 17.3
+    nt.links.new(seed.outputs[0], mul.inputs[0])
+    nt.links.new(mul.outputs[0], noise.inputs["W"])
+    # distance from the nearest tile edge, 0 at the edge and 1 in the middle, eased in over `fade`
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(geo.outputs["Position"], sep.inputs[0])
+    far = []
+    for axis in "XY":
+        m = nt.nodes.new("ShaderNodeMath")
+        m.operation = "MULTIPLY"
+        nt.links.new(sep.outputs[axis], m.inputs[0])
+        m.inputs[1].default_value = 2 / profile.tile_m
+        a = nt.nodes.new("ShaderNodeMath")
+        a.operation = "ABSOLUTE"
+        nt.links.new(m.outputs[0], a.inputs[0])
+        far.append(a.outputs[0])
+    edge = nt.nodes.new("ShaderNodeMath")
+    edge.operation = "MAXIMUM"
+    nt.links.new(far[0], edge.inputs[0])
+    nt.links.new(far[1], edge.inputs[1])
+    ease = nt.nodes.new("ShaderNodeMapRange")
+    ease.interpolation_type = "SMOOTHSTEP"
+    ease.inputs["Value"].default_value = 0.0
+    nt.links.new(edge.outputs[0], ease.inputs["Value"])
+    ease.inputs["From Min"].default_value, ease.inputs["From Max"].default_value = 1.0, 1.0 - max(fade, 0.01)
+    ease.inputs["To Min"].default_value, ease.inputs["To Max"].default_value = 0.0, amount
+    mix = nt.nodes.new("ShaderNodeMix")
+    mix.data_type = "FLOAT"
+    nt.links.new(ease.outputs["Result"], mix.inputs["Factor"])
+    nt.links.new(shared.outputs["Fac"], mix.inputs["A"])
+    nt.links.new(noise.outputs["Fac"], mix.inputs["B"])
+    return mix.outputs["Result"]

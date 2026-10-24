@@ -29,6 +29,7 @@ every asset of a game is rendered with one `sprites.json`, decided once and kept
 | `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette |
 | `style` | `painted` | or `pixel` |
 | `shadow` | `baked` | or `separate`; `shadow_opacity` 0.5 |
+| `variants` | 1 | tiles per `--tile` render, see Tiles |
 | `clips` | none | per clip name `{frames, fps, loop, moves}`, see Frames and fps |
 
 `--profile file.json`, else `./sprites.json` if it exists, else the defaults; the command prints which. Fields
@@ -184,6 +185,15 @@ cut with a hard mask that never falls on a pixel edge, so tiles meet with no gap
 colour from **world-space** coordinates that are periodic every `tile_m`. `iso.periodic_noise(nt, profile,
 scale)` is a Noise Texture node that is; plain noise isn't, and shows seams. `iso.tile_plane` makes the plane.
 The command lays the tile out and compares the colour step across tile edges with the step inside a tile.
+
+**One tile repeats visibly** every `tile_m` (1.5 m by default). `--variants N` (or the profile's `variants`)
+renders N tiles into one sheet, frames `tile/0` .. `tile/N-1` (animation `tile`), that differ by seed and still
+meet each other on every edge, so the game picks one at random per cell. The material gets that from
+`iso.variant_noise(nt, profile, scale, detail, roughness)`, a Fac socket that is the periodic noise at the tile's
+edges (the same for every variant, with zero slope there) and blends into plain noise seeded by the variant
+inside (`amount` and `fade` say how far and how wide). Use it for everything that varies across the ground,
+ramps and bump height alike; the command warns when no material uses it. `preview/tile.png` lays out a random
+mix at 1x and 2x: look for a pattern that repeats.
 
 ## Painted or pixel
 

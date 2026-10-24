@@ -24,7 +24,7 @@ blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trail
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
-blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile]
+blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile [--variants N]]
                        [--zoom [clip/facing/frame]] [--with other.json] [--to dir]
                                                # isometric 2D sprite sheets: atlas JSON, team mask, shadows, checks, previews
 blender-craft asset search <words> [--type textures|hdris|models];  blender-craft asset get <id>   # Poly Haven, CC0
