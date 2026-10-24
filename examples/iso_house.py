@@ -175,7 +175,7 @@ for s in (-1, 1):
         ends = RIDGE_LEN - rnd.uniform(0.0, 0.08)
         row = mesh.box("Shingles", ((hi - lo) * rnd.uniform(0.97, 1.05), ends, 0.06), base=False,
                        mat=slate_a if i % 2 else slate_b)
-        sag(mesh.handmade(row, 1.3, next(_seed)), SAG_ROW)
+        sag(mesh.handmade(row, 0.6, next(_seed)), SAG_ROW)
         row.location = (roof_point(s, (lo + hi) / 2) + normal(s) * (0.045 + 0.012 * i)
                         + Vector((0, rnd.uniform(-0.04, 0.04), -SAG)))
         row.rotation_euler = (0, s * SLOPE, math.radians(rnd.uniform(-0.8, 0.8)))
