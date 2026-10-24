@@ -1434,7 +1434,8 @@ def main():
                                    render=lambda path: paint.render_frame(path, prof, look, sizes, cell))
             passes["color"], passes["mask"] = ({k: v[i] for k, v in painted.items()} for i in (0, 1))
         else:
-            passes["color"] = run_pass("color", clips, turn, prof, nf, ids, tmp)
+            with paint.turned_key(prof):  # lit like the painted styles, the shadow below still falls from the sun
+                passes["color"] = run_pass("color", clips, turn, prof, nf, ids, tmp)
         times["paint" if look else "colour"] = time.time() - t
         t = time.time()
         ground.visible_camera = True

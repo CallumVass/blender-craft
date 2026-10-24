@@ -136,6 +136,20 @@ def toon_light(prof, look):
     return iso.to_light(iso.Profile.from_dict({**prof.to_dict(), "sun": sun}))
 
 
+@contextmanager
+def turned_key(prof):
+    """For the `rendered` style: the key sun turned like the painted light (`PAINT` turn and raise), so the
+    camera-facing -Y face is lit too. A symmetric sun (`--mirror`) is not turned. Puts the sun back."""
+    key = bpy.data.objects["IsoKey"]
+    keep = key.rotation_euler.copy()
+    d = toon_light(prof, iso.PAINT)
+    key.rotation_euler = (-Vector(d)).to_track_quat("-Z", "Y").to_euler()
+    try:
+        yield
+    finally:
+        key.rotation_euler = keep
+
+
 # ---------------------------------------------------------------- reading a multilayer EXR
 
 
