@@ -1,0 +1,1115 @@
+"""blender-craft sprites: a build script as engine-ready isometric sprite sheets, checked and previewed.
+
+Runs inside Blender (via bootstrap). Runs the user's script, then renders it through one game profile
+(kit/craft/iso.py): an orthographic 2:1 camera at a fixed pixels-per-metre, the ground point pinned to one
+pixel, the model turned for each facing (not the camera, so the light stays put on screen), a shadow
+catcher, ink lines, a team-colour mask. Writes into spec["out"]:
+
+  <id>.png          colour sheet, one row per clip and facing
+  <id>.team.png     team mask (R = team amount, A = sprite), only when a material named Team exists
+  <id>.shadow.png   the shadows, when the profile says shadow "separate" (else they are baked into <id>.png)
+  <id>.json         TexturePacker JSON Hash: PixiJS Spritesheet and Phaser read it as it is
+  preview/clip-<clip>.png   facings x frames at 2x on a grey checker, to look at
+  preview/game.png          1x and 2x on an isometric grass grid with a 1.8 m figure and one tile
+  preview/.frames-<clip>/   frames of a ring of all facings; the CLI turns them into <clip>.gif
+
+Passes (each over every clip, frame and facing, one scene setup, persistent data): the model alone, the
+shadow (model hidden from the camera, still casting; ground catcher visible), a silhouette/mask pass (Team
+emits white, everything else black) and an ink pass. Ink is not Freestyle, which costs about 0.45 s of fixed
+overhead per render in Blender 5.2 (a minute and a half for a soldier): every object and material gets a flat
+colour, rendered at 2x, and a line is drawn wherever the colour changes, which includes the silhouette. An
+object with the custom property ink = False draws no lines (a muzzle flash). A frame is the model over its shadow when shadows are baked.
+Mirrored facings (--mirror) reuse the flipped colour and mask of the opposite facing but get their own
+shadow, since a flipped shadow would fall the wrong way.
+
+Reports errors, warnings and notes like inspect to the console and to spec["report"] (JSON).
+"""
+
+import json
+import math
+import os
+import shutil
+import struct
+import tempfile
+import time
+import warnings
+import zlib
+from contextlib import nullcontext
+
+import bpy
+import numpy as np
+
+import anim_util
+import craft
+import craft.load
+import craft.render
+import craft.scene
+from craft import iso, mat, mesh
+from imgtext import label, text_at, text_width
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+T0 = time.time()
+spec = craft.spec
+GEOM = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
+SAMPLES = 24  # few samples plus the denoiser: renders only need to look the same, not match byte for byte
+MASK_SAMPLES = 6  # the mask is flat emission: it only needs edge anti-aliasing
+SHEET_MAX_W = 2048  # sheets wrap to rows no wider than this
+INK_WILD = 4095  # the ID colour of objects that draw no ink
+INK_ALPHA = 0.85  # how dark painted ink is where a line is full
+INK_SS = 2  # painted ink is drawn at this many times the size and averaged down: anti-aliased lines
+ALPHA_FLOOR = 8  # alpha at or below this is render noise (soft shadow haze): made fully transparent
+EDGE_ALPHA = 24  # a frame touches its border when EDGE_PIXELS pixels along one side are above this
+EDGE_PIXELS = 3
+MASK_SLACK = 128  # a mask pixel this much more opaque than the colour pixel is a miss
+MASK_MISS = 0.1  # misses allowed, as a share of a frame's mask pixels (the denoiser thins fine parts)
+DIP = 0.02  # m: a part this far below the ground is cut by it
+STAND = 0.015  # m: the lowest point stays within this of the ground in a standing clip
+PLANT_HEIGHT = 0.02  # m: within this of its lowest height over the clip, a foot is planted
+SLIDE_WARN, SLIDE_ERR = 1.0, 2.0  # px per frame a planted foot may slide once the game moves at the stride
+SMALL_FACING = 0.6  # a facing whose silhouette is under this share of the median is hard to read
+# clip name contains -> (frames, fps), when --frames / --fps don't say
+CLIP_DEFAULTS = [("idle", 4, 4), ("walk", 8, 10), ("run", 8, 12), ("attack", 6, 10), ("shoot", 6, 10),
+                 ("fire", 6, 10), ("death", 6, 8), ("die", 6, 8), ("hit", 4, 10)]
+errors, warns, notes = [], [], []
+
+
+def say(*a):
+    print("sprites:", *a, flush=True)
+
+
+# ---------------------------------------------------------------- the model and its clips
+
+
+def tidy_scene(prof):
+    """Strip lights and cameras the script made (the profile lights the sprite) and hang every top-level
+    object under one empty at the origin, which turns for each facing."""
+    gone = [o for o in bpy.data.objects if o.type in ("LIGHT", "CAMERA")]
+    for o in gone:
+        bpy.data.objects.remove(o)
+    if gone:
+        notes.append(f"removed {len(gone)} light/camera object(s) the script made: the profile lights and frames the sprite")
+    turn = bpy.data.objects.new("IsoTurn", None)
+    bpy.context.scene.collection.objects.link(turn)
+    for o in bpy.context.scene.objects:
+        if o.parent is None and o is not turn:
+            o.parent = turn
+    return turn
+
+
+def has_team():
+    return any(m.users and m.name.split(".")[0] == "Team" for m in bpy.data.materials)
+
+
+def parse_map(value, cast=int):
+    """--frames 8 -> 8; --frames walk=8,idle=4 -> {"walk": 8, "idle": 4}; None stays None."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    if "=" in str(value):
+        return {k: cast(v) for k, v in (p.split("=") for p in str(value).split(","))}
+    return cast(value)
+
+
+def lookup(setting, name, default):
+    if isinstance(setting, dict):
+        return setting.get(name, default)
+    return default if setting is None else setting
+
+
+def pick_frames(lo, hi, cyclic, count=None, every=None):
+    """Source frames to render: `count` spread evenly (a loop never repeats its first frame at the end), or
+    every `every`-th frame. Sprites use few frames: walk 8, idle 4, attack 6."""
+    span = hi - lo + 1
+    if every:
+        out = [float(f) for f in range(lo, hi + 1, every)]
+        if not cyclic and hi - out[-1] >= every / 2:
+            out.append(float(hi))
+        return out
+    count = max(1, min(count, span))
+    if cyclic or count == 1:
+        return [round(lo + span * i / count, 3) for i in range(count)]
+    return [round(lo + (hi - lo) * i / (count - 1), 3) for i in range(count)]
+
+
+def plan_clips(kind):
+    """[{name, action, frames, fps, loop}] from the actions (or one still clip)."""
+    sc = bpy.context.scene
+    acts = [a for a in bpy.data.actions if anim_util.fcurves_of(a) and (a.users or a.use_fake_user)]
+    want = spec.get("clips")
+    if want:
+        by_name = {a.name: a for a in acts}
+        missing = [n for n in want if n not in by_name]
+        if missing:
+            raise SystemExit(f"no action named {', '.join(missing)}; the script has: {', '.join(sorted(by_name)) or 'none'}")
+        acts = [by_name[n] for n in want]
+    else:
+        acts.sort(key=lambda a: a.name)
+    if kind == "tile" or not acts:
+        return [{"name": "idle", "action": None, "frames": [float(sc.frame_current)], "fps": 1, "loop": True}]
+    frames_s, every_s, fps_s = (parse_map(spec.get(k)) for k in ("frames", "every", "fps"))
+    clips = []
+    for act in acts:
+        lo, hi = (int(round(v)) for v in act.frame_range)
+        cyclic = bool(act.use_cyclic or anim_util.has_cycles(act))
+        default = next(((n, f) for key, n, f in CLIP_DEFAULTS if key in act.name.lower()), (8, 8))
+        every = lookup(every_s, act.name, None) if lookup(frames_s, act.name, None) is None else None
+        count = lookup(frames_s, act.name, default[0])
+        frames = pick_frames(lo, hi, cyclic, count, every)
+        clips.append({"name": act.name, "action": act, "frames": frames, "fps": lookup(fps_s, act.name, default[1]),
+                      "loop": cyclic, "range": (lo, hi)})
+    return clips
+
+
+def pose_clip(clip):
+    return anim_util.ActionPreview(clip["action"]) if clip["action"] else nullcontext()
+
+
+def set_frame(f):
+    sc = bpy.context.scene
+    sc.frame_set(int(math.floor(f)), subframe=f - math.floor(f))
+
+
+def lowest_part(frame, clip):
+    """Name of the object with the lowest vertex at `frame` of `clip`, and how low (m)."""
+    best = (None, 1e9)
+    with pose_clip(clip):
+        set_frame(frame)
+        for inst in bpy.context.evaluated_depsgraph_get().object_instances:
+            ob = inst.object
+            if ob.type not in GEOM or ob.original.hide_render:
+                continue
+            me = ob.to_mesh()
+            if me is not None and len(me.vertices):
+                co = np.empty(len(me.vertices) * 3, np.float32)
+                me.vertices.foreach_get("co", co)
+                m = np.array(inst.matrix_world)
+                z = float((co.reshape(-1, 3) @ m[2, :3] + m[2, 3]).min())
+                if z < best[1]:
+                    best = (ob.original.name, z)
+            ob.to_mesh_clear()
+    return best
+
+
+def analyse(clips, prof, model_filter):
+    """Pose every sampled frame once: the geometry (for the cell), the lowest point, where the feet are."""
+    all_pts = []
+    for clip in clips:
+        act = clip["action"]
+        feet = []
+        if act:
+            tracks = anim_util.candidate_tracks(act, anim_util.action_targets(act))
+            feet = [t for t in tracks if anim_util.is_foot(t)]
+        low, touch, pos = [], [], []
+        with pose_clip(clip):
+            for f in clip["frames"]:
+                set_frame(f)
+                pts = craft.scene.points(skip=model_filter, cap=2500)
+                all_pts.append(pts)
+                z = pts[:, 2].min() if len(pts) else 0.0
+                low.append(float(z))
+                near = pts[pts[:, 2] < z + 0.02]
+                touch.append(near[:, :2].mean(0) if len(near) else np.zeros(2))
+                dg = bpy.context.evaluated_depsgraph_get()
+                pos.append([tuple(t.world(dg)) for t in feet])
+        clip["lowest"] = np.array(low)
+        clip["touch"] = np.array(touch)
+        clip["feet"] = np.array(pos, np.float64).reshape(len(clip["frames"]), len(feet), 3)
+        clip["standing"] = bool(np.abs(clip["lowest"]).max() < STAND
+                                and np.ptp(clip["touch"], axis=0).max() < 0.06 and len(clip["frames"]) > 1)
+    return np.concatenate(all_pts)
+
+
+# ---------------------------------------------------------------- render setup
+
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def setup_render(prof, cell, anchor, tmp):
+    """One scene setup for every frame: Cycles on the GPU, transparent film, few samples and the denoiser."""
+    sc = bpy.context.scene
+    cw, ch = cell
+    r, cy = sc.render, sc.cycles
+    r.engine = "CYCLES"
+    gpu = craft.render.gpu()
+    cy.device = "GPU" if gpu else "CPU"
+    say("render device:", gpu or "CPU")
+    pixel = prof.style == "pixel"
+    cy.samples = SAMPLES
+    cy.use_adaptive_sampling = False
+    cy.seed, cy.use_animated_seed = 0, False
+    cy.use_denoising = True
+    cy.denoiser = "OPENIMAGEDENOISE"
+    cy.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+    cy.filter_width = 0.01 if pixel else 1.5  # pixel style: one sample position per pixel, no anti-aliasing
+    cy.max_bounces, cy.diffuse_bounces, cy.glossy_bounces = 3, 2, 2
+    cy.transmission_bounces = cy.volume_bounces = 0
+    cy.transparent_max_bounces = 8
+    cy.use_light_tree = False
+    r.use_persistent_data = True
+    r.dither_intensity = 0.0
+    r.film_transparent = True
+    r.resolution_x, r.resolution_y, r.resolution_percentage = cw, ch, 100
+    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.color_depth = "PNG", "RGBA", "8"
+    vs = sc.view_settings
+    vs.view_transform = "AgX"
+    try:
+        vs.look = prof.look["look"]
+    except TypeError as e:
+        raise SystemExit(f"profile look {prof.look['look']!r} is not a Blender look: {str(e)[-200:]}")
+    vs.exposure = prof.look["exposure"]
+    sc.display_settings.display_device = "sRGB"
+    iso.camera(prof, cell, anchor)
+    iso.lights(prof)
+    ground = mesh.box("IsoGround", (80, 80, 0.02), at=(0, 0, -0.02), mat=mat.pbr("IsoGround", (0.5, 0.5, 0.5), rough=1.0))
+    ground.is_shadow_catcher = True
+    return ground
+
+
+def render_to_array(path):
+    """Render the current frame to `path` and read it back as uint8 RGBA, top row first."""
+    sc = bpy.context.scene
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(path)
+    img.colorspace_settings.name = "Non-Color"
+    img.alpha_mode = "CHANNEL_PACKED"
+    w, h = img.size
+    buf = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(buf)
+    bpy.data.images.remove(img)
+    return np.rint(buf.reshape(h, w, 4)[::-1] * 255.0).astype(np.uint8)
+
+
+def run_pass(tag, clips, turn, prof, nf, ids, tmp):
+    """Render `ids` (facing indices) of every frame of every clip. Returns {(clip, frame, facing): array}."""
+    out = {}
+    path = os.path.join(tmp, tag + ".png")
+    for ci, clip in enumerate(clips):
+        with pose_clip(clip):
+            for fi, f in enumerate(clip["frames"]):
+                set_frame(f)
+                for k in ids:
+                    turn.rotation_euler.z = math.radians(iso.facing_angle(prof, k, nf))
+                    out[(ci, fi, k)] = render_to_array(path)
+    return out
+
+
+def swap_for_mask(objs):
+    """Team surfaces emit white, everything else emits black (a pass without lighting or colour management)."""
+    made = {}
+    for name, v in (("white", 1.0), ("black", 0.0)):
+        m = bpy.data.materials.new("mask_" + name)
+        m.use_nodes = True
+        nt = m.node_tree
+        nt.nodes.clear()
+        em = nt.nodes.new("ShaderNodeEmission")
+        em.inputs["Color"].default_value = (v, v, v, 1.0)
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+        made[name] = m
+    for o in objs:
+        if o.type not in GEOM:
+            continue
+        if not o.material_slots:
+            o.data.materials.append(made["black"])
+        for slot in o.material_slots:
+            slot.material = made["white" if slot.material and slot.material.name.split(".")[0] == "Team" else "black"]
+
+
+def swap_for_ids(objs):
+    """Every (object, material slot) emits its own flat colour; objects with ink = False emit magenta, which
+    makes no lines. Colours are 16 levels a channel, so 4095 parts, and survive 8 bit PNG exactly."""
+    cache = {}
+
+    def flat(code):
+        if code not in cache:
+            m = bpy.data.materials.new(f"id_{code}")
+            m.use_nodes = True
+            nt = m.node_tree
+            nt.nodes.clear()
+            em = nt.nodes.new("ShaderNodeEmission")
+            em.inputs["Color"].default_value = (*(((code >> sh) & 15) / 15 for sh in (8, 4, 0)), 1.0)
+            out = nt.nodes.new("ShaderNodeOutputMaterial")
+            nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+            cache[code] = m
+        return cache[code]
+
+    n = 0
+    for o in objs:
+        if o.type not in GEOM:
+            continue
+        if not o.material_slots:
+            o.data.materials.append(flat(1))
+        for slot in o.material_slots:
+            if o.get("ink") is not None and not o["ink"]:
+                slot.material = flat(INK_WILD)
+            else:
+                n = n % 4093 + 1
+                slot.material = flat(n if n != INK_WILD else n + 1)
+    return n
+
+
+def ink_coverage(ids, ss, thickness, inner=True, thin=False):
+    """How much ink each final pixel gets, 0..1 (cell size), from an ID render `ss` times larger: a line
+    wherever the part changes between neighbouring pixels (the background is a part), `thickness` px wide.
+    `inner` False keeps only the silhouette. `thin` marks one pixel of each boundary, not both (the pixel
+    style): the background pixel beside the sprite, else the later of the two."""
+    a = ids[:, :, 3] >= 128
+    q = np.rint(ids[:, :, :3].astype(np.float32) / 17).astype(np.int32)
+    key = np.where(a, (q[:, :, 0] << 8 | q[:, :, 1] << 4 | q[:, :, 2]) + 1, 0)
+    wild = key == INK_WILD + 1
+    line = np.zeros(key.shape, bool)
+    for sl_a, sl_b in (((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                       ((slice(1, None), slice(None)), (slice(None, -1), slice(None)))):
+        d = (key[sl_a] != key[sl_b]) & ~wild[sl_a] & ~wild[sl_b]
+        if not inner:
+            d &= (key[sl_a] == 0) | (key[sl_b] == 0)
+        if thin:
+            line[sl_a] |= d & (key[sl_a] == 0) | d & (key[sl_b] != 0)
+            line[sl_b] |= d & (key[sl_b] == 0) & (key[sl_a] != 0)
+        else:
+            line[sl_a] |= d
+            line[sl_b] |= d
+    for _ in range(max(0, round(thickness) - 1)):
+        grown = line.copy()
+        grown[1:] |= line[:-1]
+        grown[:-1] |= line[1:]
+        grown[:, 1:] |= line[:, :-1]
+        grown[:, :-1] |= line[:, 1:]
+        line = grown
+    h, w = line.shape[0] // ss, line.shape[1] // ss
+    return line.reshape(h, ss, w, ss).mean(axis=(1, 3))
+
+
+# ---------------------------------------------------------------- pixels
+
+
+def write_png(path, arr):
+    """Minimal deterministic PNG encoder: RGBA 8-bit, 'Up' filter, zlib level 9, no metadata."""
+    h, w, _ = arr.shape
+    rows = arr.reshape(h, w * 4).astype(np.int16)
+    filt = np.empty((h, w * 4 + 1), np.uint8)
+    filt[:, 0] = 2
+    filt[0, 0] = 0
+    filt[0, 1:] = rows[0]
+    filt[1:, 1:] = ((rows[1:] - rows[:-1]) & 0xFF).astype(np.uint8)
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(filt.tobytes(), 9)) + chunk(b"IEND", b"")
+    with open(path, "wb") as fh:
+        fh.write(png)
+
+
+def clear_noise(arr):
+    """Alpha at the noise floor becomes nothing, and nothing carries no colour (it compresses well)."""
+    arr[arr[:, :, 3] <= ALPHA_FLOOR] = 0
+    return arr
+
+
+def edge_ramp(h, w, feather):
+    """0 on the cell border, rising to 1 `feather` px in."""
+    d = np.minimum(np.minimum(np.arange(h)[:, None], h - 1 - np.arange(h)[:, None]),
+                   np.minimum(np.arange(w)[None, :], w - 1 - np.arange(w)[None, :]))
+    return np.clip(d / feather, 0.0, 1.0)
+
+
+def over(top, bottom):
+    """Straight-alpha RGBA uint8 `top` over `bottom`."""
+    ta, ba = top[:, :, 3:] / 255.0, bottom[:, :, 3:] / 255.0
+    a = ta + ba * (1 - ta)
+    rgb = (top[:, :, :3] * ta + bottom[:, :, :3] * ba * (1 - ta)) / np.maximum(a, 1e-6)
+    return np.concatenate([rgb, a * 255], axis=2).round().astype(np.uint8)
+
+
+def median_cut(colors, counts, n):
+    """A palette of up to `n` colours (uint8 rows) from distinct `colors` weighted by `counts`. The weight is
+    the square root of the count, so a small area of a rare hue (skin, a beret) still gets its own colour."""
+    counts = np.sqrt(counts)
+    boxes = [np.arange(len(colors))]
+    while len(boxes) < n:
+        score = [(colors[b].max(0) - colors[b].min(0)).max() * counts[b].sum() if len(b) > 1 else -1 for b in boxes]
+        i = int(np.argmax(score))
+        if score[i] <= 0:
+            break
+        b = boxes.pop(i)
+        axis = int(np.argmax(colors[b].max(0) - colors[b].min(0)))
+        b = b[np.argsort(colors[b][:, axis], kind="stable")]
+        cut = int(np.searchsorted(np.cumsum(counts[b]), counts[b].sum() / 2)) + 1
+        cut = min(max(cut, 1), len(b) - 1)
+        boxes += [b[:cut], b[cut:]]
+    return np.array([np.average(colors[b], axis=0, weights=counts[b]) for b in boxes]).round().astype(np.uint8)
+
+
+def quantise(frames, n):
+    """Map the opaque pixels of every frame (RGBA uint8 arrays) onto one shared palette of `n` colours."""
+    px = np.concatenate([f[f[:, :, 3] > 0][:, :3] for f in frames])
+    colors, counts = np.unique(px, axis=0, return_counts=True)
+    pal = median_cut(colors.astype(np.float64), counts, n)
+    out = []
+    for f in frames:
+        f = f.copy()
+        m = f[:, :, 3] > 0
+        rgb = f[m][:, :3].astype(np.int32)
+        f[m, :3] = pal[((rgb[:, None, :] - pal[None].astype(np.int32)) ** 2).sum(-1).argmin(1)]
+        out.append(f)
+    return out, pal
+
+
+def flip(arr):
+    return arr[:, ::-1].copy()
+
+
+# ---------------------------------------------------------------- frames to sheets
+
+
+def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel):
+    """Final per-frame arrays from the raw passes: colour (with or without baked shadow), shadow, team,
+    and the silhouette used by the checks. Keys are (clip, frame, facing)."""
+    cw, ch = cell
+    colour, shadow, team, sil, raw, inked = {}, {}, {}, {}, {}, {}
+    uniq = {k: k for k in ids}
+    if mirror:
+        for k in range(nf):
+            if k not in uniq:
+                uniq[k] = iso.mirror_of(k, nf)  # rendered as the opposite facing, flipped
+    feather = max(6, prof.tile_px // 8)
+    ramp = edge_ramp(ch, cw, feather)[:, :, None]
+    keys = [(ci, fi, k) for ci, c in enumerate(clips) for fi in range(len(c["frames"])) for k in range(nf)]
+    for key in keys:
+        ci, fi, k = key
+        src = (ci, fi, uniq[k])
+        flipped = uniq[k] != k
+        c, m = passes["color"][src], passes["mask"][src]
+        c, m = (flip(c), flip(m)) if flipped else (c, m)
+        s = passes["shadow"][key].copy()
+        raw[key] = (c[:, :, 3].copy(), m[:, :, 3].copy(), s[:, :, 3].copy())
+        cov = None
+        if "ink" in passes:
+            cov = ink_coverage(passes["ink"][src], 1 if pixel else INK_SS, prof.outline["thickness"], prof.outline["inner"], pixel)
+            cov = cov[:, ::-1] if flipped else cov
+        # shadow: black, as strong as the profile says, faded out toward the border (sky haze reaches it)
+        sa = s[:, :, 3] / 255.0 * ramp[:, :, 0] * prof.shadow_opacity
+        if pixel:
+            sa = np.where(sa > 0.12, prof.shadow_opacity, 0.0)
+        s = np.zeros((ch, cw, 4), np.uint8)
+        s[:, :, 3] = np.rint(sa * 255)
+        shadow[key] = clear_noise(s)
+        # the silhouette pass is exact where the denoiser thins fine parts of the colour pass: fill them in
+        c = c.copy()
+        gap = m[:, :, 3].astype(int) - c[:, :, 3] > 64
+        c[gap, 3] = m[gap, 3]
+        if pixel:
+            c[:, :, 3] = np.where(c[:, :, 3] >= 128, 255, 0)
+        clear_noise(c)
+        if cov is not None and not pixel:
+            ink_layer = np.zeros_like(c)
+            ink_layer[:, :, :3] = hex_rgb(prof.outline["color"])
+            ink_layer[:, :, 3] = np.rint(cov * INK_ALPHA * 255)
+            c = over(ink_layer, c)
+        inked[key] = cov
+        colour[key] = c
+        sil[key] = m[:, :, 3] >= 128
+        t = m.copy()
+        t[:, :, 3] = c[:, :, 3]
+        t[t[:, :, 3] == 0] = 0
+        if pixel:
+            t[:, :, :3] = np.where(t[:, :, :3] >= 128, 255, 0)
+        team[key] = t
+    pal = None
+    if pixel:
+        order = list(colour)
+        q, pal = quantise([colour[k] for k in order], prof.colors - (1 if prof.outline["on"] else 0))
+        colour = dict(zip(order, q))
+        if prof.outline["on"]:  # the ink keeps its exact colour: it has a palette slot of its own
+            ink = (*hex_rgb(prof.outline["color"]), 255)
+            for k, v in colour.items():
+                v[inked[k] > 0] = ink
+    if prof.shadow == "baked":
+        colour = {k: over(v, shadow[k]) for k, v in colour.items()}
+    return colour, shadow, team, sil, raw, pal
+
+
+def layout(n_strips, lengths, cell):
+    """Place strips of frames (one per clip and facing) in rows of a sheet. Returns ({(strip, i): (x, y)}, (w, h))."""
+    cw, ch = cell
+    cols = max(1, min(max(lengths), SHEET_MAX_W // cw))
+    pos, row = {}, 0
+    for s in range(n_strips):
+        for i in range(lengths[s]):
+            pos[(s, i)] = ((i % cols) * cw, (row + i // cols) * ch)
+        row += math.ceil(lengths[s] / cols)
+    return pos, (cols * cw, row * ch)
+
+
+def pack(frames, pos, size, cell):
+    """frames: {(strip, i): array}."""
+    cw, ch = cell
+    sheet = np.zeros((size[1], size[0], 4), np.uint8)
+    for key, arr in frames.items():
+        x, y = pos[key]
+        sheet[y:y + ch, x:x + cw] = arr
+    return sheet
+
+
+# ---------------------------------------------------------------- checks
+
+
+def side_hits(alpha):
+    sides = {"top": alpha[0], "bottom": alpha[-1], "left": alpha[:, 0], "right": alpha[:, -1]}
+    return [n for n, v in sides.items() if (v > EDGE_ALPHA).sum() >= EDGE_PIXELS]
+
+
+def run_checks(prof, clips, nf, names, raw, sil, has_mask):
+    slide_notes = []
+    # a frame touches its cell border (cropped)
+    crop, crop_shadow = {}, {}
+    for (ci, fi, k), (ca, ma, sa) in raw.items():
+        hit = sorted(set(side_hits(ca)) | set(side_hits(ma)))
+        if hit:
+            crop.setdefault((ci, tuple(hit)), []).append(f"{names[k]} f{fi}")
+        if (sa > 96).any() and side_hits(np.where(sa > 96, sa, 0).astype(np.uint8)):
+            crop_shadow.setdefault(ci, []).append(f"{names[k]} f{fi}")
+    for (ci, hit), where in crop.items():
+        errors.append(f"{clips[ci]['name']}: {len(where)} frame(s) touch the cell border at {'/'.join(hit)} "
+                      f"({', '.join(where[:3])}{'...' if len(where) > 3 else ''}): the sprite is cropped, enlarge the cell")
+    for ci, where in crop_shadow.items():
+        warns.append(f"{clips[ci]['name']}: the shadow reaches the cell border in {len(where)} frame(s) "
+                     f"({', '.join(where[:3])}): it is cut off")
+    # a part dips below the ground
+    for clip in clips:
+        low = float(clip["lowest"].min())
+        if low < -DIP:
+            fr = clip["frames"][int(clip["lowest"].argmin())]
+            errors.append(f"{clip['name']}: {lowest_part(fr, clip)[0]} dips {-low * 100:.1f} cm below the ground at frame {fr:g}: "
+                          "the ground hides it and the sprite looks cut off at the feet")
+    # the ground point drifts in a standing clip
+    for ci, clip in enumerate(clips):
+        if not clip["standing"]:
+            continue
+        for k in range(nf):
+            rows = []
+            for fi in range(len(clip["frames"])):
+                s = sil[(ci, fi, k)]
+                rows.append(int(np.nonzero(s.any(1))[0].max()) if s.any() else -1)
+            if min(rows) >= 0 and max(rows) - min(rows) > 1:
+                errors.append(f"{clip['name']}/{names[k]}: the lowest pixel row moves {max(rows) - min(rows)} px between "
+                              f"frames (rows {min(rows)}-{max(rows)}) though the feet stay on the ground: the ground "
+                              "point drifts")
+                break
+    # mask pixels outside the colour sprite, and no Team pixels
+    if has_mask:
+        outside = [(key, int(((ma.astype(int) - ca) > MASK_SLACK).sum()), int((ma > 128).sum()))
+                   for key, (ca, ma, sa) in raw.items()]
+        bad = [(key, n) for key, n, m in outside if n > MASK_MISS * max(1, m)]
+        if bad:
+            (ci, fi, k), n = bad[0]
+            errors.append(f"team mask of {clips[ci]['name']}/{names[k]} f{fi} has {n} pixels outside the colour sprite "
+                          f"({len(bad)} frame(s) in all)")
+        if not any(m for _, _, m in outside):
+            errors.append("a material named Team exists but no Team pixels were rendered: it is on a part the camera never sees")
+    # a facing much smaller than the others
+    if nf > 1:
+        for ci, clip in enumerate(clips):
+            area = np.array([np.mean([sil[(ci, fi, k)].sum() for fi in range(len(clip["frames"]))]) for k in range(nf)])
+            med = float(np.median(area))
+            small = [f"{names[k]} ({area[k] / med:.0%})" for k in range(nf) if area[k] < SMALL_FACING * med]
+            if med and small:
+                warns.append(f"{clip['name']}: silhouette much smaller than the median from {', '.join(small)}: "
+                             "probably hard to read from that side")
+    # a planted foot slides; the game speed that matches the stride
+    stride = {}
+    for clip in clips:
+        feet = clip["feet"]
+        if feet.shape[1] == 0 or feet.shape[0] < 3:
+            continue
+        res, steps = [], []
+        n = feet.shape[0]
+        for j in range(feet.shape[1]):
+            p = feet[:, j]
+            planted = p[:, 2] - p[:, 2].min() < PLANT_HEIGHT
+            idx = [(i, (i + 1) % n) for i in range(n if clip["loop"] else n - 1)]
+            d = np.array([p[b, :2] - p[a, :2] for a, b in idx if planted[a] and planted[b]])
+            if not len(d):
+                continue
+            v = d.mean(0)  # the game moves the character this far per frame: the foot then stands still
+            steps.append(float(np.linalg.norm(v)))
+            for e in d - v:
+                a, b = iso.project(prof, (*e, 0)), (0, 0)
+                res.append(math.hypot(a[0] - b[0], a[1] - b[1]))
+        if not res:
+            continue
+        worst = max(res)
+        speed = float(np.mean(steps)) * clip["fps"]
+        if speed > 0.1:
+            n_f = len(clip["frames"])
+            stride[clip["name"]] = speed
+            slide_notes.append(f"{clip['name']}: move the character at {speed:.2f} m/s ({speed / prof.tile_m:.2f} tiles/s) so the "
+                               f"planted feet stand still: stride {speed * n_f / clip['fps']:.2f} m x {clip['fps']:g} fps / {n_f} frames")
+        if worst > SLIDE_ERR:
+            errors.append(f"{clip['name']}: a planted foot slides up to {worst:.1f} px per frame even when the game moves at the stride")
+        elif worst > SLIDE_WARN:
+            warns.append(f"{clip['name']}: a planted foot slides up to {worst:.1f} px per frame at the matching game speed")
+    notes.extend(slide_notes)
+    return stride
+
+
+# ---------------------------------------------------------------- preview images
+
+
+def checker(h, w, size=8):
+    y, x = np.mgrid[0:h, 0:w]
+    return np.where(((x // size + y // size) % 2)[..., None] == 0, 0.42, 0.50).astype(np.float32) * np.ones(3, np.float32)
+
+
+def blend(canvas, sprite, x, y):
+    """Straight-alpha RGBA uint8 `sprite` drawn on a float RGB `canvas` with its top-left at (x, y), clipped."""
+    h, w = sprite.shape[:2]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(canvas.shape[1], x + w), min(canvas.shape[0], y + h)
+    if x1 <= x0 or y1 <= y0:
+        return
+    s = sprite[y0 - y:y1 - y, x0 - x:x1 - x]
+    a = s[:, :, 3:] / 255.0
+    canvas[y0:y1, x0:x1] = canvas[y0:y1, x0:x1] * (1 - a) + s[:, :, :3] / 255.0 * a
+
+
+def up(img, n):
+    return np.kron(img, np.ones((n, n, 1), img.dtype)) if img.ndim == 3 else np.kron(img, np.ones((n, n), img.dtype))
+
+
+def to_rgba(canvas):
+    out = np.empty((*canvas.shape[:2], 4), np.uint8)
+    out[:, :, :3] = np.rint(np.clip(canvas, 0, 1) * 255)
+    out[:, :, 3] = 255
+    return out
+
+
+def clip_sheet(prof, clip, ci, nf, names, colour, cell, anchor, mirrored):
+    """facings (rows) x frames (columns) at 2x nearest-neighbour on a grey checker, labelled."""
+    cw, ch = cell
+    n = len(clip["frames"])
+    z = 2
+    left, top = 8 + 6 * 2 * 4, 40
+    img = np.zeros((top + nf * ch * z, left + n * cw * z, 3), np.float32) + 0.2
+    for k in range(nf):
+        for fi in range(n):
+            x, y = left + fi * cw * z, top + k * ch * z
+            img[y:y + ch * z, x:x + cw * z] = checker(ch * z, cw * z)
+            blend(img, up(colour[(ci, fi, k)], z), x, y)
+            ay = y + anchor[1] * z
+            img[ay:ay + 1, x:x + 6] = (1, 0.2, 0.2)  # ticks at the ground point's row, on both borders
+            img[ay:ay + 1, x + cw * z - 6:x + cw * z] = (1, 0.2, 0.2)
+        text_at(img, names[k] + ("*" if k in mirrored else ""), 4, top + k * ch * z + 4, 2)
+    for fi in range(n):
+        text_at(img, f"f{fi}", left + fi * cw * z + 4, 22, 2)
+    text_at(img, f"{clip['name']}  {n} frames @ {clip['fps']:g} fps" + ("  loop" if clip["loop"] else "")
+            + ("  * = mirrored" if mirrored else ""), 6, 4, 2, (0.8, 0.9, 1.0))
+    return to_rgba(img)
+
+
+def draw_grass(canvas, prof, origin, frac=(0.0, 0.0)):
+    """Isometric grass tiles over all of `canvas`, drawn with the profile's projection. Tile corners sit at
+    integer + `frac` tile units from the ground point `origin` (px)."""
+    h, w = canvas.shape[:2]
+    y, x = np.mgrid[0:h, 0:w]
+    sx, sup = x + 0.5 - origin[0], -(y + 0.5 - origin[1])
+    a, b = 2 * sx / prof.tile_px, 2 * sup / prof.tile_h
+    u, v = (a - b) / 2 - frac[0], (a + b) / 2 - frac[1]
+    iu, iv = np.floor(u), np.floor(v)
+    rng = np.sin(iu * 12.9898 + iv * 78.233) * 43758.5453
+    tone = (rng - np.floor(rng)) * 0.05
+    base = np.where(((iu + iv) % 2 == 0)[..., None], np.array([0.30, 0.50, 0.20]), np.array([0.27, 0.46, 0.18]))
+    canvas[:] = base + tone[..., None]
+    fu, fv = u - iu, v - iv
+    line = (np.minimum(fu, 1 - fu) * prof.tile_px / 2 < 0.7) | (np.minimum(fv, 1 - fv) * prof.tile_px / 2 < 0.7)
+    canvas[line] *= 0.82
+
+
+def diamond(canvas, prof, centre, tiles, color, alpha=1.0):
+    """Outline of a footprint of tiles = (w, d) centred on ground point `centre` (px)."""
+    pts = []
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        px, py = iso.project(prof, (sx * tiles[0] * prof.tile_m / 2, sy * tiles[1] * prof.tile_m / 2, 0))
+        pts.append((centre[0] + px, centre[1] + py))
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
+        xs, ys = np.linspace(a[0], b[0], n).astype(int), np.linspace(a[1], b[1], n).astype(int)
+        ok = (xs >= 0) & (xs < canvas.shape[1]) & (ys >= 0) & (ys < canvas.shape[0])
+        canvas[ys[ok], xs[ok]] = canvas[ys[ok], xs[ok]] * (1 - alpha) + np.array(color) * alpha
+
+
+def person(canvas, prof, ground, color=(1.0, 1.0, 1.0)):
+    """A 1.8 m figure outline standing at ground point `ground` (px), to the game's scale."""
+    k, up_k = prof.px_per_m, prof.px_per_m_up
+    m = np.zeros(canvas.shape[:2], bool)
+    y, x = np.mgrid[0:canvas.shape[0], 0:canvas.shape[1]]
+    dx, dy = x + 0.5 - ground[0], ground[1] - (y + 0.5)  # px right and up from the feet
+
+    def rect(x0, x1, z0, z1):
+        return (dx >= x0 * k) & (dx <= x1 * k) & (dy >= z0 * up_k) & (dy <= z1 * up_k)
+
+    m |= rect(-0.23, 0.23, 0.85, 1.5)  # torso
+    m |= rect(-0.34, -0.23, 0.85, 1.45) | rect(0.23, 0.34, 0.85, 1.45)  # arms
+    m |= rect(-0.2, -0.02, 0.0, 0.85) | rect(0.02, 0.2, 0.0, 0.85)  # legs
+    m |= rect(-0.05, 0.05, 1.5, 1.6)  # neck
+    m |= ((dx / (0.11 * k)) ** 2 + ((dy - 1.69 * up_k) / (0.11 * up_k)) ** 2) <= 1  # head, top at 1.8
+    edge = m & ~(np.roll(m, 1, 0) & np.roll(m, -1, 0) & np.roll(m, 1, 1) & np.roll(m, -1, 1))
+    canvas[m] = canvas[m] * 0.7 + np.array(color) * 0.3
+    canvas[edge] = color
+
+
+def stage(prof, sprites, anchor, cell, footprint, slot, free_slots=2):
+    """The 1x game view: sprites (RGBA uint8) standing on grass at the game's scale, a 1.8 m figure outline
+    and one tile marked beside them. Returns a float RGB image."""
+    cw, ch = cell
+    n = len(sprites)
+    margin, text = 12, 14
+    ground_y = max(anchor[1], int(1.9 * prof.px_per_m_up)) + text + margin
+    below = prof.tile_h * (1 + (sum(footprint) / 4 if footprint else 0))
+    height = int(ground_y + max(ch - anchor[1], below) + prof.tile_h + margin)
+    width = margin * 2 + slot * (n + free_slots)
+    canvas = np.zeros((height, width, 3), np.float32)
+    odd = footprint is None or footprint[0] % 2 or footprint[1] % 2
+    draw_grass(canvas, prof, (margin + slot / 2, ground_y), (0.5 if odd else 0.0,) * 2)
+    for i, s in enumerate(sprites):
+        gx = margin + slot * (i + 0.5)
+        blend(canvas, s, int(gx - anchor[0]), int(ground_y - anchor[1]))
+        if footprint is not None:
+            diamond(canvas, prof, (gx, ground_y), footprint, (1, 1, 1), 0.7)
+    gx = margin + slot * (n + 0.5)
+    person(canvas, prof, (gx, ground_y))
+    text_at(canvas, "1.8 M", gx - text_width("1.8 M", 1) / 2, ground_y - 1.95 * prof.px_per_m_up - 10, 1, (1, 1, 1))
+    tx = margin + slot * (n + 1.5)
+    diamond(canvas, prof, (tx, ground_y), (1, 1), (1, 0.9, 0.3))
+    text_at(canvas, "1 TILE", tx - text_width("1 TILE", 1) / 2, ground_y - prof.tile_h / 2 - 10, 1, (1, 0.9, 0.3))
+    return canvas
+
+
+def game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint):
+    """1x on top of 2x, each a field of grass with the sprites on it, as the player sees them."""
+    ci = next((i for i, c in enumerate(clips) if c["standing"]), 0)
+    sprites = [colour[(ci, 0, k)] for k in range(nf)]
+    slot = prof.tile_px if nf > 1 else max(prof.tile_px, cell[0])
+    one = stage(prof, sprites, anchor, cell, footprint if kind == "building" else None, slot)
+    two = np.kron(one, np.ones((2, 2, 1), np.float32))
+    w = two.shape[1]
+    parts = []
+    for img, cap in ((one, f"1X: {clips[ci]['name']}, {prof.tile_px} px tile = {prof.tile_m:g} m, "
+                           f"1.8 m = {1.8 * prof.px_per_m_up:.0f} px"), (two, "2X")):
+        bar = np.zeros((20, w, 3), np.float32) + 0.12
+        text_at(bar, cap, 6, 6, 1, (1, 1, 1))
+        pad = np.zeros((img.shape[0], w - img.shape[1], 3), np.float32) + 0.12
+        parts += [bar, np.concatenate([img, pad], axis=1)]
+    return to_rgba(np.concatenate(parts, axis=0))
+
+
+def ring_frames(prof, clip, ci, nf, colour, anchor, cell, out_dir):
+    """Frames of a ring of all facings animating on the grid, each standing a step away from the centre in
+    the direction it faces, at 2x. Written as PNGs for the CLI to turn into a GIF."""
+    os.makedirs(out_dir, exist_ok=True)
+    radius = (0.9 + 0.06 * nf) * prof.tile_m
+    spots = []
+    for k in range(nf):
+        a = math.radians(iso.facing_angle(prof, k, nf))
+        spots.append((k, iso.project(prof, (radius * math.sin(a), -radius * math.cos(a), 0))))
+    cw, ch = cell
+    xs = [s[0] for _, s in spots]
+    ys = [s[1] for _, s in spots]
+    w = int(max(xs) - min(xs)) + cw + 24
+    h = int(max(ys) - min(ys)) + ch + 24
+    ox, oy = w / 2, 12 + anchor[1] - min(ys)
+    n = len(clip["frames"])
+    hold = [n - 1] * (int(clip["fps"] // 2) if not clip["loop"] else 0)
+    paths = []
+    for j, fi in enumerate(list(range(n)) + hold):
+        canvas = np.zeros((h, w, 3), np.float32)
+        draw_grass(canvas, prof, (ox, oy), (0.5, 0.5))
+        for k, (sx, sy) in sorted(spots, key=lambda t: t[1][1]):
+            blend(canvas, colour[(ci, fi, k)], int(round(ox + sx - anchor[0])), int(round(oy + sy - anchor[1])))
+        text_at(canvas, f"{clip['name']} f{fi}", 4, 4, 1, (1, 1, 1))
+        path = os.path.join(out_dir, f"{j:03d}.png")
+        write_png(path, to_rgba(up(canvas, 2)))
+        paths.append(path)
+    return paths
+
+
+# ---------------------------------------------------------------- the JSON index
+
+
+def dump_json(path, data):
+    """TexturePacker JSON Hash, one frame per line so diffs read."""
+    items = ",\n".join(f"{json.dumps(k)}: {json.dumps(v, separators=(',', ':'))}" for k, v in data["frames"].items())
+    anims = ",\n".join(f"{json.dumps(k)}: {json.dumps(v, separators=(',', ':'))}" for k, v in data["animations"].items())
+    text = '{\n"frames": {\n%s\n},\n"animations": {\n%s\n},\n"meta": %s\n}\n' % (
+        items, anims, json.dumps(data["meta"], indent=1))
+    with open(path, "w", newline="\n") as fh:
+        fh.write(text)
+
+
+# ---------------------------------------------------------------- main
+
+
+def footprint_of(pts, prof, marked):
+    if marked:
+        return list(marked)
+    ext = pts[:, :2].max(0) - pts[:, :2].min(0)
+    fp = [max(1, math.ceil(e / prof.tile_m - 0.15)) for e in ext]
+    notes.append(f"footprint {fp[0]}x{fp[1]} tiles inferred from the model's {ext[0]:.2f} x {ext[1]:.2f} m; "
+                 "iso.mark('building', footprint=(w, d)) sets it")
+    return fp
+
+
+def laydown(tile, cols, rows):
+    """The tile repeated on the isometric lattice: odd rows shifted half a tile, each row half a tile's
+    height down. Returns the RGBA canvas and the number of the tile each pixel came from (-1: none)."""
+    ch, cw = tile.shape[:2]
+    canvas = np.zeros(((rows + 1) * ch // 2, cols * cw + cw // 2, 4), np.uint8)
+    ids = -np.ones(canvas.shape[:2], int)
+    on = tile[:, :, 3] > 0
+    for r in range(rows):
+        for c in range(cols):
+            x, y = c * cw + (cw // 2 if r % 2 else 0), r * (ch // 2)
+            canvas[y:y + ch, x:x + cw][on] = tile[on]
+            ids[y:y + ch, x:x + cw][on] = r * cols + c
+    return canvas, ids
+
+
+def tile_main(prof, out, name):
+    """A ground material through the game camera, kept as the tile's diamond: 2:1, seamless when laid out."""
+    tmp = tempfile.mkdtemp(prefix="craft-sprites-")
+    cell = (prof.tile_px, int(round(prof.tile_h)))
+    anchor = (cell[0] // 2, cell[1] // 2)
+    prof_flat = iso.Profile.from_dict({**prof.to_dict(), "outline": {**prof.outline, "on": False}})
+    ground = setup_render(prof_flat, cell, anchor, tmp)
+    ground.hide_render = True
+    t = time.time()
+    arr = render_to_array(os.path.join(tmp, "tile.png"))
+    shutil.rmtree(tmp, ignore_errors=True)
+    cw, ch = cell
+    render_s = time.time() - t
+    y, x = np.mgrid[0:ch, 0:cw]
+    inside = (np.abs(x + 0.5 - cw / 2) / (cw / 2) + np.abs(y + 0.5 - ch / 2) / (ch / 2)) < 1  # never exactly on an edge: tiles meet with no gap or overlap
+    arr[:, :, 3] = np.where(inside, 255, 0)
+    arr[~inside] = 0
+    if prof.style == "pixel":
+        q, _ = quantise([arr], prof.colors)
+        arr = q[0]
+    os.makedirs(os.path.join(out, "preview"), exist_ok=True)
+    write_png(os.path.join(out, name + ".png"), arr)
+    # seams: colour jumps between neighbouring pixels of different tiles, against those inside one tile
+    canvas, ids = laydown(arr, 6, 10)
+    rgb = canvas[:, :, :3].astype(int)
+    same, cross = [], []
+    for d, i in ((np.abs(np.diff(rgb, axis=1)).sum(-1), (ids[:, :-1], ids[:, 1:])),
+                 (np.abs(np.diff(rgb, axis=0)).sum(-1), (ids[:-1], ids[1:]))):
+        both = (i[0] >= 0) & (i[1] >= 0)
+        same.append(d[both & (i[0] == i[1])])
+        cross.append(d[both & (i[0] != i[1])])
+    same, cross = np.concatenate(same), np.concatenate(cross)
+    say(f"tile seams: mean colour step {same.mean():.1f} inside a tile, {cross.mean():.1f} across tile edges")
+    if cross.mean() > 2 * same.mean() + 4:
+        warns.append(f"tile: pixels across tile edges differ {cross.mean():.1f} on average against {same.mean():.1f} inside a tile: "
+                     "the tile shows seams (use iso.periodic_noise for anything that varies across the ground)")
+    canvas = canvas[ch // 2:-(ch // 2), cw // 2:-(cw // 2)]  # the part where every pixel has a tile
+    view = np.zeros((canvas.shape[0] + 24, canvas.shape[1] + 16, 3), np.float32) + 0.15
+    blend(view, canvas, 8, 20)
+    text_at(view, "TILE LAID OUT AT 1X, THEN 2X", 8, 6, 1, (1, 1, 1))
+    big = np.zeros((canvas.shape[0] * 2 + 16, canvas.shape[1] * 2 + 16, 3), np.float32) + 0.15
+    blend(big, up(canvas, 2), 8, 8)
+    pad = np.zeros((view.shape[0], big.shape[1] - view.shape[1], 3), np.float32) + 0.15
+    write_png(os.path.join(out, "preview", "tile.png"),
+              to_rgba(np.concatenate([np.concatenate([view, pad], axis=1), big], axis=0)))
+    frame = {"frame": {"x": 0, "y": 0, "w": cw, "h": ch}, "rotated": False, "trimmed": False,
+             "spriteSourceSize": {"x": 0, "y": 0, "w": cw, "h": ch}, "sourceSize": {"w": cw, "h": ch},
+             "anchor": {"x": 0.5, "y": 0.5}}
+    meta = {"app": "blender-craft", "version": "1", "image": name + ".png", "format": "RGBA8888",
+            "size": {"w": cw, "h": ch}, "scale": "1",
+            "craft": {"kind": "tile", "tile_px": prof.tile_px, "tile_m": prof.tile_m, "px_per_m": round(prof.px_per_m, 4),
+                      "style": prof.style, "profile": prof.to_dict()}}
+    dump_json(os.path.join(out, name + ".json"), {"frames": {"tile": frame}, "animations": {}, "meta": meta})
+    say(f"{name}: tile {cw}x{ch}, render {render_s:.1f}s, total {time.time() - T0:.1f}s")
+    return {"files": [name + ".png", name + ".json", "preview/tile.png"], "gifs": []}
+
+
+def main():
+    prof = iso.Profile.from_dict(spec.get("profile") or {})
+    out = spec["out"]
+    name = spec["name"]
+    os.makedirs(os.path.join(out, "preview"), exist_ok=True)
+    craft.load.source(spec)
+    sc = bpy.context.scene
+    marked = sc.get("sprite_kind")
+    kind = "tile" if spec.get("tile") else marked or "unit"
+    nf = spec.get("facings") or (1 if kind in ("building", "prop", "tile") else prof.facings)
+    if kind in ("unit",) and nf == 1:
+        kind = "prop"
+    if kind in ("building", "prop") and nf != 1:
+        warns.append(f"the script marked this a {kind} but --facings {nf} turns it: rendering it as a unit")
+        kind = "unit"
+    prof.facings = nf
+    mirror = bool(spec.get("mirror")) and nf > 1
+    if spec.get("mirror") and nf == 1:
+        notes.append("--mirror ignored: one facing")
+    names = iso.facing_names(prof, nf)
+    say(f"scale {prof.px_per_m:.1f} px/m ({prof.px_per_m_up:.1f} up): a 1.8 m person is {1.8 * prof.px_per_m_up:.0f} px tall, "
+        f"a tile {prof.tile_px}x{prof.tile_h:g} px")
+    turn = tidy_scene(prof)
+    if kind == "tile":
+        info = tile_main(prof, out, name)
+        return finish(info, kind, name, out)
+    if mirror:
+        warns.append("--mirror flips 5 facings into 8: it only suits symmetric models (a rifle in the right hand ends up "
+                     "in the left), and flipped sprites are lit from the upper right; shadows are rendered, not flipped")
+    clips = plan_clips(kind)
+    pts = analyse(clips, prof, lambda o: False)
+    turns = [iso.facing_angle(prof, k, nf) for k in range(nf)]
+    cell, anchor = iso.cell_for(pts, prof, turns=turns, symmetric=nf > 1)
+    footprint = footprint_of(pts, prof, sc.get("sprite_footprint")) if kind == "building" else None
+    if footprint:
+        over_m = [(float(pts[:, i].max() - pts[:, i].min()) - footprint[i] * prof.tile_m) for i in (0, 1)]
+        if max(over_m) > 0.5 * prof.tile_m:
+            warns.append(f"the model is {max(over_m):.2f} m wider than its {footprint[0]}x{footprint[1]} tile footprint")
+    cw, ch = cell
+    say(f"{kind} '{name}': {nf} facing(s){' (5 rendered + mirrored)' if mirror else ''}, cell {cw}x{ch}, ground point {anchor}, "
+        f"clips: " + ", ".join(f"{c['name']} {len(c['frames'])}f@{c['fps']:g}fps" for c in clips))
+    pixel = prof.style == "pixel"
+    with_team = has_team()
+    tmp = tempfile.mkdtemp(prefix="craft-sprites-")
+    objs = [o for o in bpy.data.objects if o.type in GEOM and o is not None]
+    ground = setup_render(prof, cell, anchor, tmp)
+    sc = bpy.context.scene
+    ids = list(range(nf // 2 + 1)) if mirror else list(range(nf))
+    total = sum(len(c["frames"]) for c in clips)
+    passes, times = {}, {"setup": time.time() - T0}
+    try:
+        t = time.time()
+        ground.visible_camera = False  # the colour pass is the model alone; the ground only bounces light
+        passes["color"] = run_pass("color", clips, turn, prof, nf, ids, tmp)
+        times["colour"] = time.time() - t
+        t = time.time()
+        ground.visible_camera = True
+        sc.cycles.samples = 16
+        for o in objs:
+            if o is not ground:
+                o.visible_camera = False  # hidden from the camera, still casting the shadow
+        ground.is_shadow_catcher = True
+        passes["shadow"] = run_pass("shadow", clips, turn, prof, nf, list(range(nf)), tmp)
+        times["shadow"] = time.time() - t
+        t = time.time()
+        for o in objs:
+            o.visible_camera = True
+        ground.visible_camera = False
+        sc.view_settings.view_transform, sc.view_settings.look, sc.view_settings.exposure = "Raw", "None", 0.0
+        sc.cycles.samples = MASK_SAMPLES
+        sc.cycles.use_denoising = False
+        swap_for_mask(objs)
+        passes["mask"] = run_pass("mask", clips, turn, prof, nf, ids, tmp)
+        times["mask"] = time.time() - t
+        if prof.outline["on"]:
+            t = time.time()
+            ss = 1 if pixel else INK_SS
+            sc.render.resolution_percentage = 100 * ss
+            sc.cycles.samples = 1
+            sc.cycles.filter_width = 0.01  # one sample a pixel: parts meet in a hard edge, no blended colours
+            swap_for_ids(objs)
+            passes["ink"] = run_pass("ink", clips, turn, prof, nf, ids, tmp)
+            times["ink"] = time.time() - t
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    t = time.time()
+    colour, shadow, team, sil, raw, pal = assemble(prof, clips, nf, ids, mirror, passes, cell, pixel)
+    mirrored = {k for k in range(nf) if mirror and k not in ids}
+    strips = [(ci, k) for ci in range(len(clips)) for k in range(nf)]
+    lengths = [len(clips[ci]["frames"]) for ci, k in strips]
+    pos, size = layout(len(strips), lengths, cell)
+
+    def sheet_of(frames):
+        return pack({(s, i): frames[(ci, i, k)] for s, (ci, k) in enumerate(strips) for i in range(lengths[s])}, pos, size, cell)
+
+    os.makedirs(out, exist_ok=True)
+    files = [name + ".png"]
+    write_png(os.path.join(out, name + ".png"), sheet_of(colour))
+    if with_team:
+        write_png(os.path.join(out, name + ".team.png"), sheet_of(team))
+        files.append(name + ".team.png")
+    if prof.shadow == "separate":
+        write_png(os.path.join(out, name + ".shadow.png"), sheet_of(shadow))
+        files.append(name + ".shadow.png")
+    stride = run_checks(prof, clips, nf, names, raw, sil, with_team)
+    frames_json, animations = {}, {}
+    ax, ay = anchor
+    for s, (ci, k) in enumerate(strips):
+        clip = clips[ci]
+        labels = []
+        for i in range(lengths[s]):
+            fname = f"{clip['name']}/{i}" if nf == 1 else f"{clip['name']}/{names[k]}/{i}"
+            x, y = pos[(s, i)]
+            frames_json[fname] = {"frame": {"x": x, "y": y, "w": cw, "h": ch}, "rotated": False, "trimmed": False,
+                                  "spriteSourceSize": {"x": 0, "y": 0, "w": cw, "h": ch}, "sourceSize": {"w": cw, "h": ch},
+                                  "anchor": {"x": round(ax / cw, 5), "y": round(ay / ch, 5)}}
+            labels.append(fname)
+        animations[clip["name"] if nf == 1 else f"{clip['name']}/{names[k]}"] = labels
+    meta_clips = {}
+    for c in clips:
+        meta_clips[c["name"]] = {"frames": len(c["frames"]), "fps": c["fps"], "loop": c["loop"],
+                                 "source_frames": c["frames"], "standing": c["standing"]}
+        if c["name"] in stride:
+            meta_clips[c["name"]]["speed_m_s"] = round(stride[c["name"]], 3)
+            meta_clips[c["name"]]["speed_tiles_s"] = round(stride[c["name"]] / prof.tile_m, 3)
+    craft_meta = {"id": name, "kind": kind, "facings": names, "mirrored": [names[k] for k in sorted(mirrored)],
+                  "tile_px": prof.tile_px, "tile_m": prof.tile_m, "px_per_m": round(prof.px_per_m, 4),
+                  "px_per_m_up": round(prof.px_per_m_up, 4), "elevation": prof.elevation,
+                  "cell": {"w": cw, "h": ch}, "anchor_px": {"x": ax, "y": ay}, "clips": meta_clips,
+                  "shadow": prof.shadow, "style": prof.style,
+                  "files": {"team": name + ".team.png" if with_team else None,
+                            "shadow": name + ".shadow.png" if prof.shadow == "separate" else None},
+                  "profile": prof.to_dict()}
+    if footprint:
+        craft_meta["footprint_tiles"] = footprint
+        craft_meta["footprint_px"] = {"w": round(prof.tile_px * (footprint[0] + footprint[1]) / 2),
+                                      "h": round(prof.tile_h * (footprint[0] + footprint[1]) / 2)}
+    meta = {"app": "blender-craft", "version": "1", "image": name + ".png", "format": "RGBA8888",
+            "size": {"w": size[0], "h": size[1]}, "scale": "1", "craft": craft_meta}
+    dump_json(os.path.join(out, name + ".json"), {"frames": frames_json, "animations": animations, "meta": meta})
+    files.append(name + ".json")
+    # previews: the agent's (stills) and the person's (rings for the gifs)
+    pv = os.path.join(out, "preview")
+    if prof.shadow == "separate":  # the previews show what the game draws: the sprite over its shadow
+        colour = {k: over(v, shadow[k]) for k, v in colour.items()}
+    gifs = []
+    for ci, clip in enumerate(clips):
+        write_png(os.path.join(pv, f"clip-{clip['name']}.png"), clip_sheet(prof, clip, ci, nf, names, colour, cell, anchor, mirrored))
+        files.append(f"preview/clip-{clip['name']}.png")
+        if nf > 1 and len(clip["frames"]) > 1:
+            d = os.path.join(pv, f".frames-{clip['name']}")
+            ring_frames(prof, clip, ci, nf, colour, anchor, cell, d)
+            gifs.append({"clip": clip["name"], "frames": d, "fps": clip["fps"], "gif": os.path.join(pv, clip["name"] + ".gif")})
+    write_png(os.path.join(pv, "game.png"), game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint))
+    files.append("preview/game.png")
+    times["pack and previews"] = time.time() - t
+    say("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in times.items()) + f"; {total * nf} frames, total {time.time() - T0:.1f}s")
+    return finish({"files": files, "gifs": gifs}, kind, name, out)
+
+
+def finish(info, kind, name, out):
+    lines = [f"sprites: {name} ({kind}) -> {out}"]
+    for title, items in (("ERRORS", errors), ("warnings", warns), ("notes", notes)):
+        if items:
+            lines.append(f"{title} ({len(items)}):")
+            lines += [f"  - {m}" for m in items]
+    if not errors and not warns:
+        lines.append("no errors or warnings")
+    print("\n".join(lines), flush=True)
+    with open(spec["report"], "w") as f:
+        json.dump({"errors": errors, "warnings": warns, "notes": notes, "files": info["files"], "gifs": info["gifs"],
+                   "text": "\n".join(lines)}, f, indent=1)
+
+
+main()

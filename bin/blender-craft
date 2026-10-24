@@ -8,6 +8,8 @@
                                                (animation: pops, euler flips, loop seams, foot sliding)
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
+  blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--to dir]
+                                               isometric 2D sprite sheets (JSON Hash atlas, team mask, shadows), checked and previewed
   blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
                                                a film for a person to watch: studio, slow orbit, looped
   blender-craft live <script.py>               print code that runs the script in an open Blender (Blender MCP)
@@ -335,6 +337,81 @@ def cmd_asset(argv):
     return polyhaven.main(argv, CACHE)
 
 
+def parse_counts(value, flag):
+    """8 or walk=8,idle=4: validated here so a typo fails before Blender starts."""
+    for part in value.split(","):
+        key, eq, num = part.rpartition("=")
+        if not num.replace(".", "", 1).isdigit() or (eq and not key):
+            fail(f"{flag} takes a number or name=number pairs (walk=8,idle=4), not {value!r}")
+    return value
+
+
+def cmd_sprites(argv):
+    if KIT_DIR not in sys.path:
+        sys.path.insert(0, KIT_DIR)
+    from craft import iso  # stdlib only at import: the profile is checked here, before Blender starts
+    profile_path = take(argv, "--profile")
+    to = take(argv, "--to")
+    name = take(argv, "--name")
+    spec = {
+        "clips": take(argv, "--clips", None, lambda v: v.split(",")),
+        "frames": take(argv, "--frames", None, lambda v: parse_counts(v, "--frames")),
+        "every": take(argv, "--every", None, lambda v: parse_counts(v, "--every")),
+        "fps": take(argv, "--fps", None, lambda v: parse_counts(v, "--fps")),
+        "facings": take(argv, "--facings", None, int),
+        "mirror": take_bool(argv, "--mirror"),
+        "tile": take_bool(argv, "--tile"),
+    }
+    if len(argv) != 1 or not os.path.exists(argv[0]):
+        fail(HELP["sprites"])
+    target = argv[0]
+    if profile_path is None and os.path.exists("sprites.json"):
+        profile_path = "sprites.json"
+    if profile_path is not None and not os.path.exists(profile_path):
+        fail(f"profile {profile_path} does not exist")
+    try:
+        data = {}
+        if profile_path:
+            with open(profile_path) as f:
+                data = json.load(f)
+        prof = iso.Profile.from_dict(data)
+    except (ValueError, json.JSONDecodeError) as e:
+        fail(f"profile {profile_path}: {e}")
+    if spec["facings"] is not None and spec["facings"] not in iso.NAMES:
+        fail(f"--facings must be one of {', '.join(map(str, sorted(iso.NAMES)))}")
+    source = os.path.abspath(profile_path) if profile_path else "defaults"
+    print(f"sprites: profile {source}" + ("" if profile_path else " (no --profile, no ./sprites.json)")
+          + f": {prof.tile_px} px tile = {prof.tile_m} m, {prof.style}, shadow {prof.shadow}", flush=True)
+    name = name or os.path.splitext(os.path.basename(target))[0]
+    out = os.path.abspath(to or os.path.join(os.path.dirname(os.path.abspath(target)), "sprites", name))
+    os.makedirs(out, exist_ok=True)
+    src, open_file = source_spec(target)
+    with tempfile.TemporaryDirectory() as tmp:
+        report = os.path.join(tmp, "sprites.json")
+        spec.update(src, name=name, out=bpath(out), report=bpath(report), profile=prof.to_dict(), profile_source=source)
+        code = job(os.path.join(BLENDER_DIR, "sprites.py"), spec, open_file=open_file)
+        if code != 0:
+            return code
+        with open(report) as f:
+            data = json.load(f)
+    for g in data["gifs"]:  # a ring of all facings per clip, at the clip's fps, for a person to watch
+        frames = os.path.join(out, "preview", ".frames-" + g["clip"])
+        if shutil.which("ffmpeg"):
+            r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(g["fps"]), "-i",
+                                os.path.join(frames, "%03d.png"), "-vf",
+                                "split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none",
+                                "-loop", "0", os.path.join(out, "preview", g["clip"] + ".gif")])
+            if r.returncode == 0:
+                data["files"].append(f"preview/{g['clip']}.gif")
+        shutil.rmtree(frames, ignore_errors=True)
+    if data["gifs"] and not shutil.which("ffmpeg"):
+        print("sprites: ffmpeg missing, so no gif previews", file=sys.stderr)
+    print("sprites: wrote", out)
+    for f in data["files"]:
+        print("  " + os.path.join(out, f))
+    return 1 if data["errors"] else 0
+
+
 def cmd_reel(argv):
     to = take(argv, "--to")
     loops = take(argv, "--loops", 3, int)
@@ -395,10 +472,37 @@ COMMANDS = {
     "asset": cmd_asset,
     "live": cmd_live,
     "reel": cmd_reel,
+    "sprites": cmd_sprites,
 }
 
 
 HELP = {
+    "sprites": """blender-craft sprites <script.py|file.blend> [options]
+  Renders the script's model as isometric 2D game sprites: engine-ready sheets, a JSON atlas, and previews
+  to look at. One profile per game (sprites.json) fixes the camera, scale, light, outline and facings, so
+  every asset rendered with it matches. Exits 1 on errors (cropped frames, drifting ground point, parts
+  below the ground, a bad team mask, sliding feet).
+  --profile file.json    the game's profile; default ./sprites.json when it exists, else the defaults.
+                         Fields (all optional): tile_px 64, tile_m 1.5, elevation 30, facings 8,
+                         sun {azimuth 315, elevation 55}, look {look "AgX - Punchy", exposure 0.5},
+                         outline {on, thickness 1.0, color}, style painted|pixel, shadow baked|separate,
+                         shadow_opacity 0.5, colors 24 (pixel palette)
+  --clips walk,idle      which actions, in this order (default: all, by name)
+  --frames 8 | walk=8,idle=4   how many frames of each clip, spread evenly (default by name: idle 4, walk 8,
+                         attack/shoot 6, death 6, else 8). A loop never repeats its first frame at the end
+  --every 3 | walk=3     instead, every Nth source frame
+  --fps 10 | walk=10     playback rate written to the JSON (default: idle 4, walk 10, run 12, attack 10, death 8)
+  --facings 8|16|4|1     units turn through this many directions (S, SW, W, NW, N, NE, E, SE; 0 faces the
+                         viewer). 1 renders once with the axes on the tile grid: a building or prop
+                         (or iso.mark('building', footprint=(2, 2)) in the script)
+  --mirror               render S..N and flip for the other facings: only for symmetric models (a rifle in
+                         the right hand ends up in the left, and flipped sprites are lit from the right)
+  --tile                 render a ground material (iso.tile_plane) as one seamless diamond tile
+  --name id              file stem (default: the script's); --to dir  output folder (default sprites/<id>/
+                         beside the script)
+  Writes <id>.png, <id>.team.png (when a material named Team exists), <id>.shadow.png (shadow "separate"),
+  <id>.json (TexturePacker JSON Hash for PixiJS and Phaser), preview/clip-<clip>.png (facings x frames at 2x),
+  preview/game.png (1x and 2x on a grass grid with a 1.8 m figure and one tile), preview/<clip>.gif (ffmpeg).""",
     "reel": """blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
   A film for a person to watch: studio light on a soft grey sweep, a camera drifting slowly round the
   subject, the whole motion kept in frame, the longest clip looped --loops times. The camera starts on the
