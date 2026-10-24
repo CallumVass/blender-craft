@@ -1,6 +1,7 @@
 """blender-craft export: write the subject to .glb/.gltf, .fbx or .obj, then check the file by re-importing it.
 
-Spec: to (path), ext, no_anim, selected (a collection name), keep_modifiers, draco, source.
+Spec: to (path), ext, no_anim, selected (a collection name), keep_modifiers, draco, source, and for the Roblox
+preset (roblox.py) target, studs, clip.
 
 What goes out: visible mesh/curve/text/armature/empty objects (cameras and lights are left out), or only
 those in the collection named by `selected`, plus the armatures and parents they need. Modifiers are
@@ -19,6 +20,7 @@ import bpy
 import anim_util
 import craft
 import craft.load
+import roblox
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 spec = craft.spec
@@ -213,6 +215,10 @@ def main():
         die(f"can't export to {ext}: use .glb, .gltf, .fbx or .obj")
     craft.load.source(spec)
     objs = export_set()
+    if spec.get("target") == "roblox":
+        if not any(o.type == "MESH" for o in objs):
+            die("nothing to export: no visible mesh objects")
+        return roblox.run(spec, objs, die, size_text)
     if not any(o.type in ("MESH", "CURVE", "SURFACE", "META", "FONT") for o in objs):
         die("nothing to export: no visible mesh, curve or text objects"
             + (f" in collection {spec['selected']!r}" if spec.get("selected") else ""))

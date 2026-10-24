@@ -6,7 +6,7 @@
   blender-craft look <file|script.py> [...]    render a contact sheet (views, clay, wire, animation)
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
                                                (animation: pops, euler flips, loop seams, foot sliding)
-  blender-craft export <file|script.py> --to out.glb|.fbx|.obj
+  blender-craft export <file|script.py> --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip name]]
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
   blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--zoom] [--with other.json] [--to dir]
                                                isometric 2D sprite sheets (JSON Hash atlas, team mask, shadows), checked and previewed
@@ -313,16 +313,23 @@ def cmd_inspect(argv):
 
 def cmd_export(argv):
     to = take(argv, "--to")
+    target = take(argv, "--for")
     spec = {
         "to": None,
+        "target": target,
+        "studs": take_bool(argv, "--studs"),
+        "clip": take(argv, "--clip"),
         "no_anim": take_bool(argv, "--no-anim"),
         "selected": take(argv, "--collection"),
         "keep_modifiers": take_bool(argv, "--keep-modifiers"),
         "draco": take_bool(argv, "--draco"),
     }
     if len(argv) != 1 or not to:
-        fail("usage: blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj "
-             "[--no-anim] [--collection name] [--draco]")
+        fail(HELP["export"])
+    if target not in (None, "roblox"):
+        fail(f"--for {target}: the only preset is roblox")
+    if target is None and (spec["studs"] or spec["clip"]):
+        fail("--studs and --clip go with --for roblox")
     src, open_file = source_spec(argv[0])
     spec.update(src)
     os.makedirs(os.path.dirname(os.path.abspath(to)), exist_ok=True)
@@ -605,8 +612,21 @@ HELP = {
   Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
   so an imported .glb always shows open edges and duplicates that aren't real problems.""",
     "export": """blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj
-  [--no-anim] [--collection name] [--keep-modifiers] [--draco]
-  Objects hidden from render (boolean cutters, helpers) are left out. Re-imports and compares.""",
+  [--no-anim] [--collection name] [--keep-modifiers] [--draco] [--for roblox [--studs] [--clip name]]
+  Objects hidden from render (boolean cutters, helpers) are left out. Re-imports and compares.
+  --for roblox   (with --to x.fbx) Roblox's FBX settings: Y up, the front (-Y) on Roblox -Z, scene units None,
+                 FBX Units Scale, transforms applied, smooth normals with hard edges, no leaf bones. The script
+                 models in metres and the preset converts at 1 stud = 0.28 m; --studs says it models in studs
+                 (1 unit = 1 stud) and converts nothing. Part by part (no armature): each mesh keeps one flat
+                 colour, its origin goes to the model pivot (the scene origin, bottom centre) or to its
+                 `joint` custom property (a point: obj["joint"] = (x, y, z), for a Motor6D or tween). A skinned
+                 rig exports as it is, with one clip (--clip name; Roblox takes one animation per file).
+                 Empties called anchor_<name> are points in Roblox coordinates, not exported as objects.
+                 Writes x.parts.json beside the FBX: size in studs, triangles per mesh, each part's flat colour,
+                 glow parts (Neon), pivots, anchors, the rig. Re-imports the file with no axis conversion and
+                 checks size, axes and bottom at y 0 (exits 1 if wrong). Warns when a mesh is over 20,000
+                 triangles, a mesh has several materials, the pivot is off the bottom centre, a material has
+                 textures or nodes that won't survive, or a rig breaks Roblox's rules.""",
 }
 
 
