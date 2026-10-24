@@ -1,10 +1,11 @@
-"""The scene: a clean start, collections, linking, and a camera aimed at a point."""
+"""The scene: a clean start, collections, linking, turning the finished model, and a camera aimed at a point."""
 
 import math
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from bpy_extras import anim_utils
+from mathutils import Matrix, Quaternion, Vector
 
 GEOM = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
 
@@ -74,6 +75,59 @@ def parent(child, par, keep_world=True):
         child.matrix_parent_inverse = par.matrix_world.inverted()
         child.matrix_world = world
     return child
+
+
+def turn(degrees, objects=None):
+    """Turn the finished model `degrees` about Z around the origin (positive: anticlockwise seen from above),
+    for "the interesting face ended up on the shaded side". Call it last. Every root object (not lights or
+    cameras) turns with its children, so armatures, bone-parented parts and skinned meshes follow, and so
+    do keys on the roots' own location and rotation (foot targets, empties). Pose bones are relative to
+    their armature and need nothing. `objects` limits it to those roots."""
+    rot = Matrix.Rotation(math.radians(degrees), 4, "Z")
+    roots = objects or [o for o in bpy.context.scene.objects if o.parent is None and o.type not in ("LIGHT", "CAMERA")]
+    bpy.context.view_layer.update()
+    for obj in roots:
+        for act in bpy.data.actions:
+            for slot in act.slots:
+                if slot.identifier == "OB" + obj.name:
+                    bag = anim_utils.action_get_channelbag_for_slot(act, slot)
+                    _turn_keys(obj, list(bag.fcurves) if bag else [], rot, math.radians(degrees))
+    for obj in roots:
+        obj.matrix_world = rot @ obj.matrix_world
+    bpy.context.view_layer.update()
+    return roots
+
+
+def _turn_keys(obj, curves, rot, angle):
+    """Turn the keyed location and rotation of root `obj` (its keys in `curves`) about Z by `angle`."""
+    by = {}
+    for fc in curves:
+        by.setdefault(fc.data_path, {})[fc.array_index] = fc
+    if "rotation_euler" in by and obj.rotation_mode != "XYZ":
+        raise ValueError(f"{obj.name} keys rotation_euler in {obj.rotation_mode} order: turn() handles XYZ or quaternions")
+    c, s = math.cos(angle), math.sin(angle)
+    if 0 in by.get("location", {}) and 1 in by["location"]:
+        fx, fy = by["location"][0], by["location"][1]
+        for kx, ky in zip(fx.keyframe_points, fy.keyframe_points):
+            for px, py in ((kx.co, ky.co), (kx.handle_left, ky.handle_left), (kx.handle_right, ky.handle_right)):
+                px.y, py.y = c * px.y - s * py.y, s * px.y + c * py.y
+    elif "location" in by:
+        raise ValueError(f"{obj.name} keys only one of location x and y: turn() needs both to move it round the origin")
+    if 2 in by.get("rotation_euler", {}):
+        for kp in by["rotation_euler"][2].keyframe_points:
+            kp.co.y += angle
+            kp.handle_left.y += angle
+            kp.handle_right.y += angle
+    if len(by.get("rotation_quaternion", {})) == 4:
+        q = Quaternion((0, 0, 1), angle)
+        for kps in zip(*(by["rotation_quaternion"][i].keyframe_points for i in range(4))):
+            turned = q @ Quaternion([kp.co.y for kp in kps])
+            for kp, v in zip(kps, turned):
+                kp.handle_left.y += v - kp.co.y
+                kp.handle_right.y += v - kp.co.y
+                kp.co.y = v
+    for fc in curves:
+        fc.update()
 
 
 def aim(obj, target):

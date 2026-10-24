@@ -33,7 +33,7 @@ blender-craft live build.py                   # code for the Blender MCP to run 
 ```
 
 Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-craft/kit/craft/`, read the
-module docstrings): `scene` (reset, camera, parent, bounds, points), `mesh` (box, cylinder, lathe, sweep, extrude,
+module docstrings): `scene` (reset, camera, parent, bounds, points, turn), `mesh` (box, cylinder, lathe, sweep, extrude,
 loft, stone, plank, handmade, bend, twist, finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
 emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake, bake_clips),
 `rig` (armature, axes, biped, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
