@@ -59,6 +59,9 @@ class Profile:
     shadow: str = "baked"  # "baked" into the colour sheet, or "separate" in <id>.shadow.png
     shadow_opacity: float = 0.5  # how dark the shadow is where it falls (black at this alpha), baked or separate
     colors: int = 24  # palette size of the pixel style
+    # Per clip name, overrides of the name-based defaults: {"shoot": {"frames": "keys", "fps": 12, "loop": false,
+    # "moves": false}}. A script's `iso.clip(...)` beats these, and the command line beats both.
+    clips: dict = field(default_factory=dict)
 
     @property
     def px_per_m(self):
@@ -83,6 +86,9 @@ class Profile:
             raise ValueError(f"unknown profile field(s) {', '.join(bad)}; known: {', '.join(known)}")
         p = cls()
         for key, value in data.items():
+            if key == "clips":  # {clip name: settings}: the names are the script's, not a fixed set
+                setattr(p, key, dict(value))
+                continue
             if isinstance(getattr(p, key), dict):
                 extra = sorted(set(value) - set(getattr(p, key)))
                 if extra:
@@ -103,6 +109,8 @@ class Profile:
             raise ValueError("tile_px must be an even number of at least 8")
         if self.tile_m <= 0 or not 10 <= self.elevation <= 80 or not 5 <= self.sun["elevation"] <= 89:
             raise ValueError("tile_m must be above 0, elevation 10-80 and sun elevation 5-89")
+        for name, settings in self.clips.items():
+            check_clip(name, settings)
 
     def to_dict(self):
         return asdict(self)
@@ -120,6 +128,46 @@ def profile():
     build script can size things in the game's tiles: `iso.profile().tile_m * 2` is a 2x2 house's side."""
     import craft
     return Profile.from_dict(craft.spec.get("profile") or {})
+
+
+CLIP_FIELDS = ("frames", "fps", "loop", "moves")
+
+
+def check_clip(name, settings):
+    """Raise ValueError when a clip's settings (a profile's `clips` entry, or iso.clip's) are wrong."""
+    if not isinstance(settings, dict):
+        raise ValueError(f"clips.{name} must be an object with {', '.join(CLIP_FIELDS)}")
+    bad = sorted(set(settings) - set(CLIP_FIELDS))
+    if bad:
+        raise ValueError(f"unknown clip field(s) {', '.join(bad)} for {name}; known: {', '.join(CLIP_FIELDS)}")
+    frames = settings.get("frames")
+    if frames is not None and frames != "keys" and not (isinstance(frames, int) and not isinstance(frames, bool) and frames >= 1):
+        raise ValueError(f'clip {name}: frames must be a whole number of 1 or more, or "keys", not {frames!r}')
+    fps = settings.get("fps")
+    if fps is not None and (isinstance(fps, bool) or not isinstance(fps, (int, float)) or fps <= 0):
+        raise ValueError(f"clip {name}: fps must be above 0, not {fps!r}")
+    for flag in ("loop", "moves"):
+        if settings.get(flag) is not None and not isinstance(settings[flag], bool):
+            raise ValueError(f"clip {name}: {flag} must be true or false, not {settings[flag]!r}")
+
+
+def clip(action, frames=None, fps=None, loop=None, moves=None):
+    """How `blender-craft sprites` renders a clip, set in the build script so it travels with the clip.
+    `action` is the Action or its name (call it before or after `anim.bake_clips`: the setting is kept).
+    `frames`: how many sprite frames, spread evenly over the clip, or "keys" to render exactly the clip's
+    keyed frames (a shoot whose poses sit on 1, 6, 11, ... would otherwise be sampled between them);
+    `fps`: playback rate; `loop`: wraps (default: the clip is cyclic); `moves`: the character travels in
+    this clip (walk, run...), so a planted foot must stand still at the matching game speed. Unset fields
+    keep the name-based defaults (idle 4 @ 4, walk 8 @ 10 ...). The command line beats the script, the
+    script beats the profile's `clips`, which beats the defaults. Stored as the action's "sprite" property."""
+    import bpy
+    act = bpy.data.actions.get(action) if isinstance(action, str) else action
+    if act is None:
+        raise ValueError(f"no action named {action!r}; the file has: {', '.join(sorted(a.name for a in bpy.data.actions)) or 'none'}")
+    given = {k: v for k, v in (("frames", frames), ("fps", fps), ("loop", loop), ("moves", moves)) if v is not None}
+    check_clip(act.name, given)
+    act["sprite"] = {**(act["sprite"].to_dict() if "sprite" in act else {}), **given}
+    return act
 
 
 def mark(kind, footprint=None):

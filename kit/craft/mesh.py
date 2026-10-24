@@ -44,11 +44,16 @@ def assign(obj, mat, faces=None):
     return obj
 
 
-def box(name, size=(1, 1, 1), at=(0, 0, 0), base=True, mat=None, coll=None):
+def box(name, size=(1, 1, 1), at=(0, 0, 0), base=True, mat=None, coll=None, taper=1.0):
+    """A box of `size` (width, depth, height). `taper` is the top face's scale against the bottom one (1 =
+    straight, 0.8 = a battered tower or plinth, narrower at the top); `size` is then the bottom's width and depth."""
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
     sx, sy, sz = size
     bmesh.ops.scale(bm, vec=(sx, sy, sz), verts=bm.verts)
+    for v in bm.verts:
+        k = 1 + (taper - 1) * (v.co.z / sz + 0.5)  # 1 at the bottom, `taper` at the top
+        v.co.x, v.co.y = v.co.x * k, v.co.y * k
     if base:
         bmesh.ops.translate(bm, vec=(0, 0, sz / 2), verts=bm.verts)
     return _obj(name, bm, at, coll, mat)
@@ -123,8 +128,10 @@ def torus(name, major=0.5, minor=0.1, segments=48, sides=16, at=(0, 0, 0), mat=N
 def lathe(name, profile, segments=32, at=(0, 0, 0), mat=None, coll=None, close=True):
     """Spin a profile of (radius, z) points round +Z: vases, bottles, columns, lamp shades, wheels.
 
-    List the points bottom to top. A point at radius 0 closes that end. A good silhouette comes from
-    the profile, so give it lips, bulges and steps rather than a straight line.
+    List the points bottom to top. A point at radius 0 closes that end, so a closed profile (radius 0 at
+    both ends: a capsule, a dome on a stem, a spindle) makes a sealed solid. An open end gets a flat cap
+    (`close=False` leaves it open: a bowl, a pipe). A good silhouette comes from the profile, so give it
+    lips, bulges and steps rather than a straight line.
     """
     bm = bmesh.new()
     rings = []

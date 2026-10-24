@@ -6,9 +6,9 @@ darker trousers, tan pack and gaiters, near-black boots. Team colour sits on the
 camera from above: the beret and both armbands (a material named exactly `Team`).
 
 Shows: rig.biped with extra bones (a rifle bone under the chest, IK targets for both hands on the rifle, elbow
-poles, a muzzle flash), walking in place on IK foot targets at one steady speed (the stride is what
-`blender-craft sprites` prints as the game speed), and baking it all to plain keys, so each clip is an
-action the renderer, `inspect` and `export` all read.
+poles, a muzzle flash), rig.legs walking in place on IK foot targets at one steady speed (the stride is what
+`blender-craft sprites` prints as the game speed), and anim.bake_clips turning it all into plain keys, so each
+clip is an action the renderer, `inspect` and `export` all read.
 
     blender-craft sprites examples/iso_soldier.py
     blender-craft sprites examples/iso_soldier.py --mirror --to out/soldier-mirrored   # the rifle flips hands
@@ -16,9 +16,7 @@ action the renderer, `inspect` and `export` all read.
 
 import math
 
-import bpy
-from bpy_extras import anim_utils
-from mathutils import Quaternion, Vector
+from mathutils import Vector
 
 from craft import anim, iso, mat, mesh, rig, scene
 
@@ -196,67 +194,9 @@ for glow in (flash, puff):
     glow["ink"] = False  # no outline round the flare
     glow.visible_shadow = False
 
-# ---- legs: IK on foot targets, exactly as in walker.py: planted feet run backward at ONE constant speed
-CYCLE, STANCE, REACH, LIFT = 24, 13, 0.28, 0.13
-TOUCH, LIFTOFF, DRAG, TOP, OUT = 1, 1 + STANCE, 16, 19, 23
-FLOOR = -0.014
-POLE_ANGLE = -90
-TARGETS = {}
-for side in ("L", "R"):
-    ankle = bones[f"shin.{side}"].tail_local.copy()
-    knee = bones[f"shin.{side}"].head_local
-    foot = scene.empty(f"foot_target.{side}", at=ankle, size=0.06)
-    foot.rotation_mode = "QUATERNION"
-    rest_q = (arm.matrix_world @ bones[f"foot.{side}"].matrix_local).to_quaternion()
-    foot.rotation_quaternion = rest_q
-    pole = scene.empty(f"knee_pole.{side}", at=(knee.x, -1.0, knee.z), size=0.06)
-    TARGETS[side] = (foot, pole, ankle, rest_q)
-
-
-def constrain():
-    """IK on both legs (to the foot targets) and both arms (to the rifle's grips). Baking removes them, so
-    they go back on before each bake."""
-    for side, (foot, pole, ankle, rest_q) in TARGETS.items():
-        rig.ik(arm, f"shin.{side}", foot, chain=2, pole=pole, pole_angle=POLE_ANGLE)
-        c = pb[f"foot.{side}"].constraints.new("COPY_ROTATION")
-        c.target = foot
-        c = rig.ik(arm, f"forearm.{side}", arm, chain=2, pole=arm, pole_angle=POLE_ANGLE)
-        c.subtarget, c.pole_subtarget = f"grip.{side}", f"elbow.{side}"
-
-
-def planted_y(f):
-    return -REACH + 2 * REACH * (f - TOUCH) / STANCE
-
-
-def toe_planted(line_y, p, side="L"):
-    """Where the ankle must be so the front of the boot's sole sits on the planted line at pitch p."""
-    foot = bones[f"foot.{side}"].head_local
-    v0 = Vector((0, -0.22, 0)) - Vector((0, foot.y, foot.z))  # ankle to the boot's toe, on the ground
-    turned = Quaternion((1, 0, 0), math.radians(-p)) @ v0
-    return line_y - (turned.y - v0.y), v0.z - turned.z
-
-
-def key_feet(side, delay):
-    foot, _, ankle, rest_q = TARGETS[side]
-
-    def frame(f):
-        return (f - 1 + delay) % CYCLE + 1
-
-    anim.clip(foot, f"walk.{side}")
-    drag, out = (REACH + 0.03, 0.075), (-REACH - 0.025, 0.035)
-    along_ = (TOP - DRAG) / (OUT - DRAG)
-    top = (drag[0] + (out[0] - drag[0]) * along_, LIFT)
-    spots = {TOUCH: (-REACH, 0.012), 4: (planted_y(4), 0.0), 12: (planted_y(12), 0.0),
-             LIFTOFF: toe_planted(REACH, -22), DRAG: drag, TOP: top, OUT: out}
-    how = {TOUCH: "LINEAR", 4: "LINEAR", 12: "LINEAR", LIFTOFF: "BEZIER", DRAG: "BEZIER", TOP: "BEZIER", OUT: "BEZIER"}
-    anim.key(foot, "location", {frame(f): (ankle.x, ankle.y + y, ankle.z + FLOOR + z) for f, (y, z) in spots.items()},
-             interp={frame(f): h for f, h in how.items()})
-    pitch = {TOUCH: 14, 4: 0, 12: 0, LIFTOFF: -22, TOP: -10, 22: 4}
-    how[22] = "BEZIER"
-    anim.key(foot, "rotation_quaternion",
-             {frame(f): tuple(Quaternion((1, 0, 0), math.radians(-p)) @ rest_q) for f, p in pitch.items()},
-             interp={frame(f): how[f] for f in pitch})
-    anim.loop(foot, period=CYCLE)
+# ---- legs: IK on foot targets (rig.legs). The planted feet run backward at ONE constant speed; `toe` is where the
+# boot's sole ends, so the heel lifts with the toe still on the ground
+legs = rig.legs(arm, toe=(-0.22, 0.0))
 
 
 # ---- walk (24 frames, two steps): a heavy, steady march with the rifle at ready. The hands ride the rifle
@@ -271,8 +211,7 @@ for f, z, twist, dip in ((1, -0.06, 4, 2), (4, -0.05, 2, 1), (7, -0.02, 0, -1), 
     anim.key(pb["head"], "rotation_euler", {(f + 1) % 24 + 1: (-2, -twist, 0)})
 anim.key(pb["flash"], "scale", {1: (0.001,) * 3})
 anim.loop(arm, period=24)
-key_feet("L", 0)
-key_feet("R", 12)
+legs.walk("walk")
 
 # ---- idle (48 frames): weight shifts, the chest breathes, the muzzle sways, the head looks round. Exaggerated:
 # four sprite frames at 4 fps must differ by more than a pixel.
@@ -304,38 +243,10 @@ anim.key(pb["head"], "rotation_euler", {1: (0, 0, 0), 11: (6, 0, 0), 21: (6, 0, 
 anim.key(pb["flash"], "scale", {1: (0.001,) * 3, 15: (0.001,) * 3, 16: (1, 1, 1), 17: (0.001,) * 3}, interp="CONSTANT")
 
 
-# ---- bake: IK and constraints become plain keys, so each clip is one action everything can read
-def bake_clip(name, end, feet, loop):
-    src = bpy.data.actions[name]
-    src.name = name + ".src"
-    anim.use(arm, src)
-    for side, (foot, pole, ankle, rest_q) in TARGETS.items():
-        if feet:
-            anim.use(foot, f"walk.{side}")
-        else:
-            foot.animation_data.action = None
-            foot.location, foot.rotation_quaternion = ankle + Vector((0, 0, FLOOR)), rest_q
-    constrain()
-    bpy.context.view_layer.update()
-    baked = anim.bake([arm], 1, end + (1 if loop else 0), name)[0]
-    baked.use_frame_range = True
-    baked.frame_start, baked.frame_end, baked.use_cyclic = 1, end, loop
-    bag = anim_utils.action_get_channelbag_for_slot(baked, baked.slots[0])
-    for fc in list(bag.fcurves):  # baking keys every channel of every bone: drop the ones that never move
-        default = 1.0 if fc.data_path.endswith(".scale") or fc.data_path.endswith("rotation_quaternion") \
-            and fc.array_index == 0 else 0.0
-        if all(abs(kp.co.y - default) < 1e-5 for kp in fc.keyframe_points):
-            bag.fcurves.remove(fc)
-    bpy.data.actions.remove(src)
-    return baked
-
-
-bake_clip("walk", 24, feet=True, loop=True)
-bake_clip("idle", 48, feet=False, loop=True)
-bake_clip("shoot", 26, feet=False, loop=False)
-for foot, pole, _, _ in TARGETS.values():
-    for act in [a for a in bpy.data.actions if a.name.startswith("walk.")]:
-        bpy.data.actions.remove(act)
-    bpy.data.objects.remove(foot)
-    bpy.data.objects.remove(pole)
+# ---- bake: the hands ride the rifle (IK to its grip bones), then IK and constraints become plain keys, so each
+# clip is one action everything can read. The sprite settings of a clip live in the script too.
+for side in "LR":
+    rig.ik(arm, f"forearm.{side}", f"grip.{side}", chain=2, pole=f"elbow.{side}")
+iso.clip("shoot", frames=6, loop=False)  # six sprite frames: the keys above sit on them
+anim.bake_clips(arm, ["walk", "idle", "shoot"], helpers=legs.helpers)
 anim.use(arm, "idle")

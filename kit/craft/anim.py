@@ -163,12 +163,53 @@ def wobble(target, path, index=-1, strength=0.05, scale=12.0, phase=0.0):
     return target
 
 
-def bake(objects, start, end, name=None):
+def _action_curves(act):
+    """Every F-curve of an action, across its slots."""
+    out = []
+    for slot in act.slots:
+        bag = anim_utils.action_get_channelbag_for_slot(act, slot)
+        if bag:
+            out.extend(bag.fcurves)
+    return out
+
+
+def keyed_frames(*things):
+    """The frames carrying a key, sorted: the union over actions, or over objects' current clips. A baked
+    clip keeps the keys it was baked from (`craft_keys`), since baking keys every frame."""
+    frames = set()
+    for t in things:
+        act = t if isinstance(t, bpy.types.Action) else (t.animation_data.action if t.animation_data else None)
+        if act is None:
+            continue
+        if "craft_keys" in act:
+            frames.update(act["craft_keys"])
+        else:
+            frames.update(round(kp.co.x, 3) for fc in _action_curves(act) for kp in fc.keyframe_points)
+    return sorted(frames)
+
+
+def prune(action):
+    """Drop the channels of `action` that never leave their default value (baking keys every channel of every
+    bone, moving or not)."""
+    for slot in action.slots:
+        bag = anim_utils.action_get_channelbag_for_slot(action, slot)
+        for fc in list(bag.fcurves if bag else []):
+            default = 1.0 if fc.data_path.endswith(".scale") or fc.data_path.endswith("rotation_quaternion") \
+                and fc.array_index == 0 else 0.0
+            if all(abs(kp.co.y - default) < 1e-5 for kp in fc.keyframe_points):
+                bag.fcurves.remove(fc)
+    return action
+
+
+def bake(objects, start, end, name=None, prune_flat=False, keep=False, keys=None):
     """Bake constraints, drivers and IK on `objects` into plain keys (exports and game engines only see
-    keys). Returns the baked actions."""
+    keys). Returns the baked actions. `prune_flat` drops channels that never move; `keep` leaves the
+    constraints on (bake several clips, then remove them); `keys` are the frames the baked clip was keyed on
+    (default: those of the objects' current clips), kept as `craft_keys` for `iso.clip(frames="keys")`."""
     sc = bpy.context.scene
+    keys = keyed_frames(*objects) if keys is None else keys
     opts = anim_utils.BakeOptions(only_selected=False, do_pose=True, do_object=True, do_visual_keying=True,
-                                  do_constraint_clear=True, do_parents_clear=False, do_clean=True,
+                                  do_constraint_clear=not keep, do_parents_clear=False, do_clean=True,
                                   do_location=True, do_rotation=True, do_scale=True, do_bbone=False,
                                   do_custom_props=False)
     out = []
@@ -178,9 +219,58 @@ def bake(objects, start, end, name=None):
             if name:
                 act.name = name
             act.use_fake_user = True
+            act["craft_keys"] = [k for k in keys if start <= k <= end]
+            if prune_flat:
+                prune(act)
             out.append(act)
     sc.frame_set(start)
     return out
+
+
+def bake_clips(arm, clips, helpers=()):
+    """Bake several clips of a constrained rig (IK legs and arms, Stretch-To, Copy Rotation) to plain keys: one
+    action per clip, named as the clip, ready for the renderer, `inspect` and `export`.
+
+    `clips` are the names of the actions on `arm`. A clip's range is its own (a cyclic one bakes the closing
+    frame too, then drops it); cyclic clips stay cyclic. `helpers` are objects the constraints follow (foot
+    targets, pole empties: `rig.legs(...).helpers`): in each clip a helper plays its clip `<clip>.<helper name>`
+    if it has one, else `rest.<helper name>`. Afterwards every constraint is removed from the rig and the helpers
+    and their clips are deleted. The "sprite" settings of `iso.clip` carry over, and a baked clip remembers the
+    frames it was keyed on."""
+    if isinstance(clips, str):
+        clips = [clips]
+    helpers = list(helpers)
+    done = []
+    for name in clips:
+        src = bpy.data.actions.get(name)
+        if src is None:
+            raise ValueError(f"no clip named {name}; the file has: {', '.join(sorted(a.name for a in bpy.data.actions))}")
+        own = [bpy.data.actions.get(f"{name}.{h.name}") or bpy.data.actions[f"rest.{h.name}"] for h in helpers]
+        src.name = name + ".src"
+        use(arm, src)
+        for h, act in zip(helpers, own):
+            use(h, act)
+        bpy.context.view_layer.update()
+        lo, hi = (int(round(v)) for v in src.frame_range)
+        loop = src.use_cyclic
+        keys = keyed_frames(src, *own)
+        baked = bake([arm], lo, hi + (1 if loop else 0), name, prune_flat=True, keep=True, keys=keys)[0]
+        baked.use_frame_range = True
+        baked.frame_start, baked.frame_end, baked.use_cyclic = lo, hi, loop
+        for k in src.keys():
+            if k not in baked and k != "craft_keys":
+                v = src[k]
+                baked[k] = v.to_dict() if hasattr(v, "to_dict") else v
+        bpy.data.actions.remove(src)
+        done.append(baked)
+    for pb in arm.pose.bones:
+        for c in list(pb.constraints):
+            pb.constraints.remove(c)
+    for h in helpers:
+        for act in [a for a in bpy.data.actions if a.name.endswith("." + h.name)]:
+            bpy.data.actions.remove(act)
+        bpy.data.objects.remove(h)
+    return done
 
 
 # ---------------------------------------------------------------- the principles, as helpers
