@@ -410,7 +410,7 @@ def cmd_sprites(argv):
         fail(f"--facings must be one of {', '.join(map(str, sorted(iso.NAMES)))}")
     source = os.path.abspath(profile_path) if profile_path else "defaults"
     print(f"sprites: profile {source}" + ("" if profile_path else " (no --profile, no ./sprites.json)")
-          + f": {prof.tile_px} px tile = {prof.tile_m} m, {prof.style}, shadow {prof.shadow}", flush=True)
+          + f": {prof.tile_px} px tile = {prof.tile_m} m, style {prof.style}, shadow {prof.shadow}", flush=True)
     name = name or os.path.splitext(os.path.basename(target))[0]
     out = os.path.abspath(to or os.path.join(os.path.dirname(os.path.abspath(target)), "sprites", name))
     os.makedirs(out, exist_ok=True)
@@ -517,8 +517,13 @@ HELP = {
   --profile file.json    the game's profile; default ./sprites.json when it exists, else the defaults.
                          Fields (all optional): tile_px 64, tile_m 1.5, elevation 30, facings 8,
                          sun {azimuth 315, elevation 55}, look {look "AgX - Punchy", exposure 0.5},
-                         outline {on, thickness 1.0, color}, style painted|pixel, shadow baked|separate,
-                         shadow_opacity 0.5, colors 24 (pixel palette), clips {name: {frames, fps, loop, moves}}
+                         outline {on, thickness 1.0, color}, shadow baked|separate, shadow_opacity 0.5,
+                         clips {name: {frames, fps, loop, moves}}, and the look:
+                         style rendered|painted|pixel|gouache: the lit render, or repainted from its passes in
+                         flat hue-shifted tones with coloured lines (painted: AoE2/Commandos; pixel: Dead
+                         Cells, hard pixels and `colors` 24 shared; gouache: soft bands, brush grain, few lines).
+                         paint {bands, ss, soft, flat, turn, lines {...}, rim, spec, grain {...}, snap, ...}
+                         changes single knobs of the style (references/sprites.md lists them)
   --clips walk,idle      which actions, in this order (default: all, by name)
   --frames 8 | walk=8,idle=4 | shoot=keys   how many frames of each clip, spread evenly (default by name: idle 4,
                          walk 8, attack/shoot 6, death 6, else 8), or `keys` for exactly the clip's keyed
