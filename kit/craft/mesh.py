@@ -489,12 +489,14 @@ def _hand(bm, amount, seed, pin=True, lean=1.0):
     gm = max((max(dims.x, 1e-3) * max(dims.y, 1e-3) * max(dims.z, 1e-3)) ** (1 / 3), 1e-3)  # the part's size
     longest = max(dims)
     height = max(dims.z, 1e-6)
-    # Corners (three sharp edges meet) get a nudge of their own, so no two match.
+    # Corners (three sharp edges meet) get a nudge of their own, so no two match. A corner of a box or a
+    # stone has a long sharp edge; the shoulder or cap of a loft, lathe or blob is only many short ones, and
+    # nudging those one by one bites notches out of a smooth surface.
     corner = bm.verts.layers.int.new("hm_corner")
     limit = math.radians(40)
     for v in bm.verts:
-        sharp = sum(1 for e in v.link_edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > limit)
-        v[corner] = 1 if sharp >= 3 else 0
+        sharp = [e.calc_length() for e in v.link_edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > limit]
+        v[corner] = 1 if len(sharp) >= 3 and max(sharp) >= 0.07 * longest else 0
     for axis in range(3):
         _cut(bm, axis, longest / 7)
     bm.normal_update()
