@@ -57,7 +57,7 @@ which no game can hide. Index 0 faces the viewer (the model's front, -Y, points 
 on screen: S, SW, W, NW, N, NE, E, SE (16: S, SSW, SW, ...). `iso.facing_angle(profile, i)` is the turn.
 
 **Which face is lit.** Of the two faces the camera sees, the -Y face (screen lower-left) is lit and the +X face
-(lower-right) is in shade; the top is lightest. That is the default sun (azimuth 315) in the `painted` and `pixel` styles,
+(lower-right) is in shade; up-facing surfaces catch the most. That is the default sun (azimuth 315) in the `painted` and `pixel` styles,
 whose painted light is the sun turned 45 degrees toward the camera (`paint.turn`). The sun itself sits at -X, behind the
 model, so in `rendered` neither visible face gets direct light. Put doors, counters, windows and the interesting side of a
 building on -Y. If they ended up elsewhere, end the script with `scene.turn(-90)` (+X to -Y), `turn(90)` (-X to -Y) or
@@ -161,7 +161,7 @@ fps, a shoot of 6 at 6). Add a smear or an anticipation pose in the clip rather 
 **Held poses from an IK walk:** the clip's `keyed on` line lists the feet's keys (nearly every frame), so `frames="keys"`
 cannot pick the poses out. Sample the body's own key poses with a count instead: a 24-frame walk whose hips, chest and arms
 are keyed every third frame (1, 4, 7 ... 22, as `walker.py` and `iso_soldier.py` do) gives exactly those 8 poses at
-`iso.clip("walk", frames=8, fps=6)`, or `--frames walk=8`; `samples source frames` shows where the count lands. The printed game
+`iso.clip("walk", frames=8, fps=6)` (8 is also walk's default count); `samples source frames` shows where it lands. The printed game
 speed follows `fps` (stride x fps / frames), so set `fps` to the speed you want.
 
 ## Poses that read on every frame
