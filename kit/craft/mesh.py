@@ -516,7 +516,9 @@ def _hand(bm, amount, seed, pin=True, lean=1.0):
     heading = rnd.uniform(0, 2 * math.pi)
     tilt = lean * amount * rnd.uniform(0.01, 0.022)
     lx, ly = math.cos(heading) * tilt, math.sin(heading) * tilt
-    kx, ky = (amount * rnd.uniform(-0.07, 0.07) for _ in range(2))
+    # the taper shifts a face's edge by k times half its width, over the part's height: on a long thin
+    # board that shears its ends apart, so it shrinks with how flat the part is
+    kx, ky = (amount * rnd.uniform(-0.07, 0.07) * min(1.0, height / max(dims[i], 1e-6)) for i in range(2))
     for v in bm.verts:
         up = v.co.z - lo.z
         t = up / height

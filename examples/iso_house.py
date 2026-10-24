@@ -180,6 +180,14 @@ for s in (-1, 1):
                         + Vector((0, rnd.uniform(-0.04, 0.04), -SAG)))
         row.rotation_euler = (0, s * SLOPE, math.radians(rnd.uniform(-0.8, 0.8)))
         mesh.finish(row, bevel=0.012, uneven=0.5, seed=next(_seed))
+# bargeboards on the front gable cover the row ends, as on a real cottage: one clean line where hand-laid
+# rows would otherwise show as a ragged step at sprite size
+for s in (-1, 1):
+    y = -RIDGE_LEN / 2 - 0.06
+    lift = normal(s) * 0.04
+    board = mesh.plank("Barge", roof_point(s, -0.05) + lift + Vector((0, y, 0)), roof_point(s, LENGTH + 0.02) + lift + Vector((0, y, 0)),
+                       0.2, 0.05, seed=next(_seed), mat=timber, normal=(0, -1, 0))
+    mesh.finish(board, bevel=0.012, uneven=0.5, seed=next(_seed))
 cap = mesh.box("Ridge", (0.2, RIDGE_LEN + 0.04, 0.12), at=(0, 0, RIDGE + 0.03 - SAG), base=False, mat=timber)
 sag(mesh.handmade(cap, 0.8, next(_seed)), SAG_RIDGE)
 mesh.finish(cap, bevel=0.02, uneven=0.5, seed=next(_seed))

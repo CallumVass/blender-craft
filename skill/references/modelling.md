@@ -59,6 +59,9 @@ Lean, sag and bulge are worth more than wobble: a wavering silhouette and waveri
 not (the painted sprite style turns shading into flat bands, so too much wobble gives speckled bands). Check at
 the final size.
 
+Where uneven rows end on an exposed edge (shingle rows at a gable, boards at a fence end), cover the ends with a
+trim piece (a bargeboard, a cap rail), as a builder would: a ragged step there reads as broken, not hand-made.
+
 ## Which technique
 
 | Shape | Use |
