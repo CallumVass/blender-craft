@@ -38,7 +38,7 @@ door_wood = mat.pbr("DoorWood", "#3d2616", rough=0.7)
 glass = mat.pbr("Glass", "#223447", rough=0.15)
 wood = mat.pbr("Wood", "#93602f", rough=0.6)
 hoop = mat.pbr("Hoop", "#2d2d32", rough=0.5, metal=1.0)
-team = mat.pbr("Team", "#d23a22", rough=0.8)
+team = mat.pbr("Team", "#e6e6e6", rough=0.8)  # light grey: the game multiplies it by the team colour
 
 
 def box(name, size, at, m, bevel=0.02):

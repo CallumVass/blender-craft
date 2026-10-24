@@ -3,7 +3,8 @@
 Game proportions, not true ones: the head is a fifth of the height, hands and boots are chunky, the rifle is
 1.3x a real one, so all of it still reads at 47 px tall. Value does the work: a light face, olive jacket over
 darker trousers, tan pack and gaiters, near-black boots. Team colour sits on the biggest areas that face the
-camera from above: the beret and both armbands (a material named exactly `Team`).
+camera from above: the beret and both armbands (a material named exactly `Team`, light grey because the game
+multiplies it by the team colour: game.png shows it in three).
 
 Shows: rig.biped with extra bones (a rifle bone under the chest, IK targets for both hands on the rifle, elbow
 poles, a muzzle flash), rig.legs walking in place on IK foot targets at one steady speed (the stride is what
@@ -36,7 +37,7 @@ canvas = cloth("Canvas", "#bfa062")
 boots = mat.pbr("Boots", "#33241a", rough=0.5)
 steel = mat.pbr("Steel", "#7c828b", rough=0.35, metal=1.0)
 wood = mat.pbr("Wood", "#97602c", rough=0.55)
-team = mat.pbr("Team", "#d23a22", rough=0.7)  # the one material the team mask picks out
+team = mat.pbr("Team", "#e6e6e6", rough=0.7)  # the one material the team mask picks out; light grey: the game multiplies it by the team colour
 eyes = mat.pbr("Eyes", "#15110f", rough=0.3)
 flash_mat = mat.emit("Flash", "#ffd36a", strength=7)
 

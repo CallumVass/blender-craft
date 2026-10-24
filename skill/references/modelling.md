@@ -45,10 +45,10 @@ physics and every export.
 
 | Shape | Use |
 | --- | --- |
-| Turned or round things: vases, bottles, columns, wheels, lamp parts, chess pieces | `mesh.lathe` with a real profile |
+| Turned or round things: vases, bottles, columns, wheels, lamp parts, chess pieces | `mesh.lathe` with a real profile (radius 0 at both ends is a closed profile: a capsule, a dome) |
 | Tubes along a path: handles, pipes, cables, ropes, horns, branches, tentacles | `mesh.sweep` (with `taper`) |
 | Flat outlines with depth: signs, blades, gears, logos, cut-outs, floor plans | `mesh.extrude` |
-| Boxy hard-surface: furniture, buildings, crates, machines | `mesh.box` parts, `finish`, `boolean` for cuts |
+| Boxy hard-surface: furniture, buildings, crates, machines | `mesh.box` parts (`taper=0.85` for a battered tower or plinth), `finish`, `boolean` for cuts |
 | Soft organic: creatures, cushions, fruit, characters | a low cage + `mesh.smooth` (subdivision) and creases |
 | Rocks, terrain, lumps | `mesh.ico` (3–4 subdivisions) + `mesh.displace` |
 | Repeats: fences, stairs, chains, tiles, shingles | `mesh.array`, or a loop placing jittered copies |

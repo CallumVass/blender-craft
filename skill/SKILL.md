@@ -24,7 +24,8 @@ blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trail
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
-blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8|16|1] [--mirror] [--tile] [--to dir]
+blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile]
+                       [--zoom [clip/facing/frame]] [--with other.json] [--to dir]
                                                # isometric 2D sprite sheets: atlas JSON, team mask, shadows, checks, previews
 blender-craft asset search <words> [--type textures|hdris|models];  blender-craft asset get <id>   # Poly Haven, CC0
 blender-craft live build.py                   # code for the Blender MCP to run it in the open Blender
@@ -33,9 +34,9 @@ blender-craft live build.py                   # code for the Blender MCP to run 
 Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-craft/kit/craft/`, read the
 module docstrings): `scene` (reset, camera, parent, bounds, points), `mesh` (box, cylinder, lathe, sweep, extrude,
 finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
-emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake),
-`rig` (armature, axes, biped, skin, attach, ik), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
-still), `iso` (the game's sprite profile, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
+emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake, bake_clips),
+`rig` (armature, axes, biped, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
+still), `iso` (the game's sprite profile, clip settings, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
 
 ## The loop
 
@@ -51,9 +52,10 @@ Work in this order, and `look` after every step. Don't move on while the current
    hard-surface part so edges catch light. Check the clay tile: it should look good with no materials.
 4. **Materials:** `mat.pbr` with real albedo, then `vary()` on everything and `wear()` or `bumps()` where it
    fits. Image textures from Poly Haven for stone, wood, ground and fabric that must look real.
-   **For a game or web export** the procedural ones (`vary`, `wear`, `grain`, `bumps`) don't survive: give
+   **For a glTF/FBX export** the procedural ones (`vary`, `wear`, `grain`, `bumps`) don't survive: give
    parts their own plain colours (planks in two or three shades), put detail in geometry (grooves, rivets,
-   straps), or use image textures with UVs. Decide this before modelling detail.
+   straps), or use image textures with UVs. Decide this before modelling detail. (Pre-rendered sprites keep
+   them: the renderer is Cycles.)
 5. **Light and camera** if the person wants a render rather than an asset: choose a recipe from
    `references/look-and-light.md`, and set the camera's lens and angle on purpose.
 6. **Small detail** last (bolts, stitching, chips, grass tufts), and only where the camera will see it.
@@ -108,7 +110,8 @@ motion. Read `references/animation.md` before animating anything.
 - **Secondary motion is simulated, not hand-keyed:** `anim.jiggle()` for antennas, tails, ears, hair and
   hanging things (run it last); `anim.shift()` to delay a part 2-4 frames for overlap.
 - Rigid parts use `rig.attach()`; deforming bodies `rig.skin()` (unweighted vertices must be 0). Planted feet
-  need IK on the legs and foot targets, not FK rotations, or they slide. Bake constraints with `anim.bake()`.
+  need IK on the legs and foot targets, not FK rotations, or they slide: `rig.legs()` sets them up and keys a
+  walk in place, and `anim.bake_clips()` bakes every clip's constraints to plain keys (`anim.bake()` for one).
 - **Look at motion three ways:** `look --anim all --onion` (poses and spacing; pick the frames that matter
   with `--frames`), `--trails` (a dot per frame on the moving parts: arcs, and spacing that bunches at
   extremes and spreads in the middle), `--curves` (every channel over time: easing, overshoot, holds,
@@ -125,7 +128,9 @@ kit, `blender-craft sprites build.py`, read `preview/clip-*.png` and `preview/ga
 One `sprites.json` profile per game fixes the camera, scale, light, outline and facings, so every asset matches;
 units turn through 8 facings, each action is a clip, buildings and tiles render once on the tile grid, and the
 command checks cropping, the ground point, feet sliding and the team mask, and prints the game speed that
-matches a walk. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
+matches a walk and the source frames each clip samples (`iso.clip(...)` in the script sets a clip's frames, fps
+and loop; `frames="keys"` samples the keyed poses). `--zoom` writes a 6x close-up; `game.png` shows the unit in
+three team colours and, with `--with other.json`, beside other assets. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
 are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas.
 
 ## Live in the person's Blender (Blender MCP)

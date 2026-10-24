@@ -11,7 +11,8 @@ blender-craft sprites examples/iso_grass.py --tile         # a ground tile
 
 It writes `sprites/<id>/` beside the script (or `--to dir`): the sheets, a JSON atlas and `preview/`. **Read
 `preview/clip-<clip>.png` and `preview/game.png` every time**, fix the script, run again. It exits 1 on errors,
-so run it until it is clean. `blender-craft sprites --help` lists every option.
+so run it until it is clean. `blender-craft sprites --help` lists every option. **Iterate fast:** `--clips walk
+--facings 1` renders one clip from one side in a few seconds; do the full 8 facings once the pose reads.
 
 ## One profile per game
 
@@ -28,6 +29,7 @@ every asset of a game is rendered with one `sprites.json`, decided once and kept
 | `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette |
 | `style` | `painted` | or `pixel` |
 | `shadow` | `baked` | or `separate`; `shadow_opacity` 0.5 |
+| `clips` | none | per clip name `{frames, fps, loop, moves}`, see Frames and fps |
 
 `--profile file.json`, else `./sprites.json` if it exists, else the defaults; the command prints which. Fields
 nest-merge with the defaults, and a typo is an error. A build script reads it with `iso.profile()` (a 2x2 house
@@ -70,6 +72,15 @@ Judge the 1x row of `game.png` first, 2x second. In order:
   line; a joined single-material mesh has none inside. `obj["ink"] = False` makes an object draw no lines (a
   muzzle flash, smoke).
 - **Detail:** geometry under about 4 cm is noise. Put the budget in big forms.
+- **Faces are a few pixels at 1x.** Sell a unit by silhouette, colour masses and its prop, not by the face: a
+  warm skin tone (`#d9a174`, not pale), no dark eye blobs on it (they read as holes; leave the eyes out or a
+  single pixel-sized darker dot), a hood or hat that catches the light. Judge faces and held props in `--zoom`.
+- **Thin props vanish under 1 px:** a bowstring, spear shaft or antenna must be about 1.5-2 px wide at 1x,
+  about 5-6 cm, thicker than real. Set `ink = False` on one that the outline would fill.
+- **Edge-on props read as sticks:** a bow or spear seen along its length in the S and N facings is a vertical
+  line. Angle it (a spear tilted forward, a bow canted) so every facing shows some of its shape.
+- **Procedural materials are fine here.** `vary`, `bumps` and `wear` render through Cycles into the sprite;
+  only glTF/FBX export loses them. Use them for stone, cloth and wood, within the detail limit above.
 
 ## Frames and fps
 
@@ -82,17 +93,33 @@ Judge the 1x row of `game.png` first, 2x second. In order:
 | death | 6-8 | 8 |
 | hit | 4 | 10 |
 
-Each action in the script is a clip, rendered over its frame range. `--frames 8` or `--frames walk=8,idle=4`
-spreads that many frames evenly (a loop never repeats its first frame at the end); `--every 3` takes every
-third source frame; `--fps walk=10`. The defaults are by action name. The unit's cycle then plays in
-`frames / fps` seconds, so a 24-frame walk at 8 frames and 10 fps takes 0.8 s, not 1 s.
+Each action in the script is a clip, rendered over its frame range. The command prints the source frames
+each one samples:
+
+```
+clip shoot: 6 frames @ 10 fps, samples source frames 1 8 15 22 29 36 (frames: default, fps: default); keyed on 1 6 11 16 21 26 31 36
+```
+
+Settings come from, in order of strength: the command line, the script, the profile, the defaults by name.
+
+- **Script:** `iso.clip("shoot", frames="keys", fps=12, loop=False, moves=False)` (the action or its name; call it
+  before or after `anim.bake_clips`). Every field is optional. It travels with the clip.
+- **Profile:** `"clips": {"shoot": {"frames": 8, "fps": 12}}` in `sprites.json`.
+- **Command line:** `--frames 8` or `--frames walk=8,idle=4,shoot=keys`; `--every 3` takes every third source
+  frame; `--fps walk=10`.
+
+`frames` is a count spread evenly (a loop never repeats its first frame at the end) or `"keys"`: exactly the
+frames the clip has keys on. A clip that plays once and is sampled between its keyed poses warns, with the keys
+it skipped: a shoot keyed on 1, 6, 11 ... sampled six times over 36 frames hits 1 and 36 only. `keys` is for
+those; for a loop use a count. The unit's cycle plays in `frames / fps` seconds, so a 24-frame walk at 8 frames
+and 10 fps takes 0.8 s, not 1 s.
 
 ## Poses that read on every frame
 
 There are no in-betweens and no motion blur: each sprite frame is a pose on its own. So
 
-- Key the extremes **on frames that get sampled** (a shoot clip of 26 frames at 6 sprite frames is sampled at
-  1, 6, 11, 16, 21, 26: key the recoil on 16).
+- Key the extremes **on frames that get sampled**: a shoot clip of 26 frames at 6 sprite frames is sampled at
+  1, 6, 11, 16, 21, 26, so key the recoil on 16, or set `frames="keys"` and sample wherever you keyed.
 - Exaggerate. An idle that moves 1 cm is a still image; 3-5 px of sway, a weight shift or a rifle dip reads.
 - Arms and weapon out from the torso, so the pose is visible from the back and from the sides too.
 - A one-frame effect (muzzle flash) is fine: it sits on one sampled frame.
@@ -100,9 +127,9 @@ There are no in-betweens and no motion blur: each sprite frame is a pose on its 
 ## Walking in place
 
 A walk clip must be a **treadmill**: the planted foot moves backward at one steady speed, the body stays at the
-origin, and the game moves the character forward. Build it with IK foot targets as `examples/walker.py` and
-`iso_soldier.py` do. `sprites` follows the foot bones and prints the speed that makes the planted foot stand
-still:
+origin, and the game moves the character forward. `rig.legs(arm).walk("walk")` keys it (IK foot targets, as
+`examples/walker.py` and `iso_soldier.py` do). `sprites` follows the foot bones and prints the speed that makes the
+planted foot stand still:
 
 ```
 walk: move the character at 1.26 m/s (0.84 tiles/s) so the planted feet stand still:
@@ -113,6 +140,11 @@ speed = stride x fps / frames. Move the unit at that speed (or change fps to mat
 speed x frames / stride). If the planted foot still slides more than 1 px a frame at that speed it warns, and
 more than 2 px it is an error: the foot moves unevenly, so no game speed fits. The speed is also in the JSON
 (`meta.craft.clips.walk.speed_m_s`, `speed_tiles_s`).
+
+Only clips that travel get this: named walk, run, march, trot or gallop, or `iso.clip(name, moves=True)`. In
+any other clip (shoot, idle, a stance step) the character stays put, so a planted foot that moves is at most a
+note, and there is no speed. A foot is **planted** when it is within 2 cm of its lowest point in the clip. The
+messages name the foot, the facing and the frame.
 
 ## Shadows
 
@@ -187,16 +219,33 @@ this.add.sprite(x, y, 'soldier').play('walk-SW').setDepth(y);   // origin is the
 
 The team sheet (`<id>.team.png`) has the same cells: its red channel is the team amount (alpha is the sprite).
 In a shader, `colour = mix(sprite, sprite * teamColour, mask.r)`. The shadow sheet likewise: draw it first.
+That multiplies, so **the `Team` material must be a light, nearly neutral grey** (`#e6e6e6`): a red one turns a
+blue team nearly black. The command warns about a dark or saturated one, and `game.png` shows the unit in red,
+blue and yellow with exactly this formula.
+
+## Previews
+
+- `preview/clip-<clip>.png`: facings x frames at 2x. `preview/game.png`: the unit at 1x and 2x on grass with a
+  1.8 m figure and a tile, then the team-colour row.
+- `--zoom`: `preview/zoom.png`, one key frame per facing (of the first clip that isn't idle) cropped at 6x
+  nearest-neighbour. `--zoom shoot/SW/3` (clip/facing/frame as in the JSON, trailing parts optional, commas for
+  several) picks the frames. Look at faces and held props here.
+- `--with sprites/tower/tower.json` (repeatable) adds a scene to `game.png`: other assets' sheets in the same
+  view, buildings in a row and every unit round them, shadows first, then sprites sorted by ground y (a building
+  by its footprint's bottom corner), teams cycling. Render the others first, with the same profile; a different
+  tile size warns.
 
 ## Checklist
 
 - [ ] `sprites.json` exists and every asset used it (the command printed its path).
 - [ ] The model's origin is the ground point; nothing dips below z = 0; front is -Y.
-- [ ] Silhouette reads at 1x in `game.png`; neighbouring parts differ in value; `Team` is on a big area.
-- [ ] Every clip's frames show a clear pose change; keys sit on the sampled frames.
+- [ ] Silhouette reads at 1x in `game.png`; neighbouring parts differ in value; `Team` is light grey on a big area
+      and the three team colours in `game.png` look right; faces and props checked in `--zoom`.
+- [ ] Every clip's frames show a clear pose change; the printed source frames hit the keys (or `frames="keys"`).
 - [ ] Walk is a treadmill; the printed game speed is what the game uses.
 - [ ] No errors (cropped frame, ground point drifts, a part dips, bad team mask, sliding foot) and the warnings
       are understood.
 - [ ] Facing sheet rows look like one character from every side (backpack at the back, rifle on the same hand).
 - [ ] Buildings: footprint marked, anchor at its centre, walls inside it, sorted by the footprint's bottom corner.
-- [ ] Shadows `separate` if the game has anything but flat grass; `--mirror` only for symmetric models.
+- [ ] Shadows `separate` if the game has anything but flat grass (the example profile uses it); `--mirror` only for
+      symmetric models.

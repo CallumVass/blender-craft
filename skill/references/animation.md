@@ -70,7 +70,11 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
 ## Rigs
 
 - **Rigid parts** (`rig.attach(part, arm, bone)`): robots, mechs, armour, wooden toys, low-poly game units,
-  vehicles. Fast, exact, exports cleanly. Prefer it whenever the design allows.
+  vehicles. Fast, exact, exports cleanly. Prefer it whenever the design allows. **After `attach`, the part's
+  `.location` and `.rotation_euler` are no longer world values**: they are in the bone's frame, from its tail
+  (a part at 1 m up on a bone ending at 1.5 m reads y = -0.5). Place it before attaching, with
+  `rig.attach(part, arm, bone, at=(x, y, z), rot=(rx, ry, rz))`, or after with `rig.place(part, at=, rot=)`
+  (world metres and degrees, rig at rest), and animate the bone, never the part.
 - **Skinned** (`rig.skin(mesh, arm)`): one continuous body. Auto weights need a single closed mesh with bones
   inside it; the return value is the count of unweighted vertices and must be 0. Join loose parts or attach
   them rigidly instead.
@@ -84,7 +88,24 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   the frontal plane (an arm out to the side), X swings it front to back. Mirrored limbs negate, and a bone that
   points down has its X, Z flipped from one that points up. Don't guess: `rig.axes(arm, "arm.R")` returns which
   world direction each local axis points at rest, and prints where positive X and Z swing the tip.
-- IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`, then `anim.bake()` before export.
+- IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`; `target` and `pole` are objects or bone
+  names of the rig (`rig.ik(arm, "forearm.L", "grip.L", pole="elbow.L")`). Bake before export (below).
+- **Props get bones of their own** (a bow, a rifle, a lantern): extra bones in `rig.biped(extra=...)` that point
+  +Y (`head` at the pivot, `tail` = head + (0, 0.1, 0)) and have `root` as parent. Root is never posed, so such a
+  bone's axes are the world's (`rig.axes` confirms) and its keys are world metres and degrees: `location`
+  (0, 0.2, 0) moves the prop 20 cm along Y from where it was built, `rotation` (30, 0, 0) tilts it 30 degrees
+  about X. Parts that are parts of the prop `rig.attach` to it; a hand follows by IK onto a grip bone that is a
+  child of the prop, so the arm follows the prop and the prop never has to follow the arm. Children of a prop
+  bone (a bow's limbs, the nock) key in the prop's frame.
+- **Stretch-To** works and bakes: `rig.stretch(arm, "string.U", "nock")` makes a bone stretch along its Y
+  toward another bone (bow strings, ropes, bands); build the part as a thin 1 m object attached to it.
+  `anim.bake` / `anim.bake_clips` bake it with the IK.
+- **IK legs and a treadmill walk:** `legs = rig.legs(arm, toe=(y, z))` makes foot targets and knee poles and puts IK
+  on both shins; `legs.walk("walk")` keys a loop of planted feet at one steady speed, `legs.key(clip, frame,
+  side, at=(x, y), lift=, yaw=, pitch=)` keys any other foot pose (a stance step in an attack clip; keys of
+  different clips never mix). Key the body, arms and props yourself with `anim.clip(arm, name)`. Then
+  `anim.bake_clips(arm, ["walk", "idle", "shoot"], helpers=legs.helpers)` bakes every clip (a clip's range is its
+  own, cyclic ones stay cyclic) and removes the IK and targets: `examples/iso_soldier.py` and `walker.py`.
 
 ## A walk cycle (biped, 24 frames)
 
