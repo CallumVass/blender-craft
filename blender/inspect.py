@@ -34,6 +34,7 @@ GEOM = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
 EPS = 1e-4
 
 warns, errors, notes = [], [], []
+BOUNDS = {}  # geometry object name -> (lo, hi) world bounds as loaded, for the scale-snap check
 
 
 def f3(v, digits=3):
@@ -146,6 +147,7 @@ def inspect_object(ob, dg):
         "name": ob.name,
         "type": ob.type,
         "parent": ob.parent.name if ob.parent else None,
+        "parent_bone": ob.parent_bone if ob.parent and ob.parent_type == "BONE" else None,
         "collections": [c.name for c in ob.users_collection],
         "hidden": bool(ob.hide_render),
         "location": f3(ob.matrix_world.translation),
@@ -180,7 +182,9 @@ def inspect_object(ob, dg):
             span = float(np.linalg.norm(hi - lo))
             inside = bool(np.all(loc >= lo - span * 0.5) and np.all(loc <= hi + span * 0.5))
             d["origin_near_bounds"] = inside
-            if not inside:
+            BOUNDS[name] = (lo, hi)
+            # a rigid part on a bone is placed by the bone, so its own origin and rotation mean nothing
+            if not inside and not d["parent_bone"]:
                 notes.append(f"{name}: origin ({triple(loc)}) is far outside its bounds "
                              f"({triple(lo)} to {triple(hi)}); rotating or scaling it pivots about empty space")
     if ob.type == "MESH":
@@ -301,7 +305,7 @@ FLIP_DEG = 90.0       # a rotation channel changing more than this in one frame 
 SHOW = 3              # parts named per finding
 JERK_RATIO = 5.0      # a snap: the change in acceleration (third difference) this many times the point's median...
 JERK_MIN = 0.02       # m: ...and at least this big
-SCALE_STEP = 0.25     # a scale channel changing more than this in one frame is a snap
+SCALE_MOVE = 0.25     # a scale channel moving geometry more than this share of the model's size in one frame is a snap
 
 
 def named(items, fmt):
@@ -387,17 +391,69 @@ def check_jerk(pos, frames, tracks, skip, circular):
 JERK_DEBUG = os.environ.get("BLENDER_CRAFT_JERK_DEBUG")  # a file to log every point's numbers to
 
 
-def check_scale(act, frames):
-    """A scale channel that changes by more than SCALE_STEP in one frame: a squash that reads as a pop."""
+def box_corners(lo, hi):
+    return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+
+
+def scale_reach(slot, path, index):
+    """How far (m) the geometry a scale channel drives sits from its pivot, along the scaled axis: a step of
+    d in the channel moves the far end by d times this. For a bone, the rigid parts on it and on its child
+    bones plus the bones themselves (skinned meshes count only through the bone lengths); for an object,
+    its own geometry and its children's. 0 when nothing is drawn."""
+    ident = slot.identifier if slot is not None else ""
+    ob = bpy.data.objects.get(ident[2:]) if ident.startswith("OB") else None
+    if ob is None:
+        return 0.0
+    bone, _ = anim_util.split_path(path)
+    pts = []
+    if bone is not None:
+        pb = ob.pose.bones.get(bone)
+        if pb is None:
+            return 0.0
+        names = {b.name for b in pb.bone.children_recursive} | {bone}
+        for n in names:
+            b = ob.data.bones[n]
+            pts += [ob.matrix_world @ b.head_local, ob.matrix_world @ b.tail_local]
+        owners = [o for o in bpy.data.objects if o.parent == ob and o.parent_type == "BONE" and o.parent_bone in names]
+        owners += [c for o in owners for c in o.children_recursive]
+        origin = ob.matrix_world @ pb.bone.head_local
+        axis = (ob.matrix_world.to_3x3() @ pb.bone.matrix_local.to_3x3().col[index]).normalized()
+    else:
+        owners = [ob] + list(ob.children_recursive)
+        origin = ob.matrix_world.translation
+        axis = ob.matrix_world.to_3x3().col[index].normalized()
+    for o in owners:
+        if o.name in BOUNDS:
+            pts += [tuple(c) for c in box_corners(*BOUNDS[o.name])]
+    if not pts:
+        return 0.0
+    rel = np.array([tuple(p) for p in pts]) - np.array(tuple(origin))
+    return float(np.abs(rel @ np.array(tuple(axis))).max())
+
+
+def check_scale(act, frames, model):
+    """A scale channel that moves geometry too far in one frame: the step times how far the part reaches from
+    its pivot, against the model's size (like the pop check, for position). A small part (an eye) can blink
+    in two frames; the whole body squashing in one is a pop."""
     out = []
     fcs = [fc for _, fc in anim_util.channels(act)]
-    for _, fc in anim_util.channels(act):
+    limit = max(POP_MIN, SCALE_MOVE * model)
+    for slot, fc in anim_util.channels(act):
         if anim_util.split_path(fc.data_path)[1].split(".")[-1] not in ("scale", "delta_scale"):
             continue
         v = anim_util.eval_curve(fc, frames)
-        for i in np.nonzero(np.abs(np.diff(v)) > SCALE_STEP)[0]:
-            out.append({"channel": anim_util.channel_label(fc, fcs), "frames": [int(frames[i]), int(frames[i + 1])],
-                        "from": round(float(v[i]), 3), "to": round(float(v[i + 1]), 3)})
+        steps = np.abs(np.diff(v))
+        if steps.max(initial=0.0) < 1e-3:
+            continue
+        reach = scale_reach(slot, fc.data_path, fc.array_index)
+        over = np.nonzero(steps * reach > limit)[0]
+        for run in np.split(over, np.nonzero(np.diff(over) > 1)[0] + 1) if len(over) else []:
+            i, j = int(run[0]), int(run[-1]) + 1  # one run of fast frames is one finding
+            move = abs(v[j] - v[i]) * reach
+            out.append({"channel": anim_util.channel_label(fc, fcs), "frames": [int(frames[i]), int(frames[j])],
+                        "from": round(float(v[i]), 3), "to": round(float(v[j]), 3),
+                        "cm": round(float(move) * 100, 1), "percent_of_model": round(float(move / model) * 100),
+                        "frames_needed": int(math.ceil(1.5 * move / limit))})
     return out
 
 
@@ -530,7 +586,7 @@ def check_outside(act, labelled):
     return out
 
 
-def anim_checks(act, targets, fps):
+def anim_checks(act, targets, fps, model):
     """Run every animation check on one action; returns the dict stored as actions[i]["checks"]."""
     lo, hi = int(round(act.frame_range[0])), int(round(act.frame_range[1]))
     cycles = anim_util.has_cycles(act)
@@ -548,7 +604,7 @@ def anim_checks(act, targets, fps):
     flips = check_flips(act, frames)
     if flips:
         checks["euler_flips"] = flips
-    scale = check_scale(act, frames)
+    scale = check_scale(act, frames, model)
     if scale:
         checks["scale_snaps"] = scale
     tracks = anim_util.candidate_tracks(act, targets)
@@ -608,8 +664,10 @@ def report_checks(name, c):
                      + named([(x["part"], x["cm"]) for x in im["parts"]], lambda n, v: f"{n} stops dead ({v:g} cm)")
                      + " (a fast fall arrested within two frames: a landing, fine if it should hit hard)")
     for sc_ in c.get("scale_snaps", [])[:4]:
-        warns.append(pre + f"scale snap: {sc_['channel']} goes {sc_['from']:g} -> {sc_['to']:g} in one frame "
-                     f"(f{sc_['frames'][0]} to f{sc_['frames'][1]}): spread it over 2-3 frames")
+        warns.append(pre + f"scale snap: {sc_['channel']} goes {sc_['from']:g} -> {sc_['to']:g} between "
+                     f"f{sc_['frames'][0]} and f{sc_['frames'][1]}, moving geometry {sc_['cm']:g} cm "
+                     f"({sc_['percent_of_model']}% of the model's size) in about a frame: spread it over "
+                     f"{sc_['frames_needed']}+ frames or make the change smaller")
     for s in c.get("seam", []):
         a, b = s["frames"]
         if s["kind"] == "jump":
@@ -641,7 +699,17 @@ def report_checks(name, c):
                      + ": ignored by playback and export")
 
 
-def inspect_actions():
+def model_size(objects):
+    """The largest dimension of everything visible, as loaded (m)."""
+    gx = [o for o in objects if "bounds_min" in o and not o["hidden"]]
+    if not gx:
+        return 1.0
+    lo = np.min([o["bounds_min"] for o in gx], axis=0)
+    hi = np.max([o["bounds_max"] for o in gx], axis=0)
+    return float((hi - lo).max()) or 1.0
+
+
+def inspect_actions(model):
     out = []
     fps = bpy.context.scene.render.fps / (bpy.context.scene.render.fps_base or 1)
     for act in bpy.data.actions:
@@ -687,7 +755,7 @@ def inspect_actions():
             errors.append(f"action {act.name}: {broken} F-curve(s) target bones or properties that "
                           f"don't exist on {', '.join(o.name for o in owners)}")
         if fcs and targets:
-            d["checks"] = anim_checks(act, targets, fps)
+            d["checks"] = anim_checks(act, targets, fps, model)
             report_checks(act.name, d["checks"])
         out.append(d)
     return out
@@ -769,7 +837,7 @@ def line_for(o):
         parts.append("dim " + triple(o["dimensions"]))
         parts.append(f"z {short(o['lowest_z'])}..{short(o['bounds_max'][2])}")
     parts.append("loc " + ",".join(short(x) for x in o["location"]))
-    if any(abs(r) > 0.05 for r in o["rotation_deg"]):
+    if any(abs(r) > 0.05 for r in o["rotation_deg"]) and not o.get("parent_bone"):
         parts.append("rot " + ",".join(short(x, 1) for x in o["rotation_deg"]))
     if any(abs(s - 1) > EPS for s in o["scale"]):
         parts.append("scale " + triple(o["scale"]))
@@ -822,7 +890,7 @@ def main():
     sc = bpy.context.scene
     dg = bpy.context.evaluated_depsgraph_get()
     objects = [inspect_object(ob, dg) for ob in sc.objects]
-    actions = inspect_actions()
+    actions = inspect_actions(model_size(objects))
     images = inspect_images()
     scene_info = inspect_scene(sc, objects, dg)
     if not any(o["type"] in GEOM for o in objects):
