@@ -357,12 +357,13 @@ def array(obj, count, offset=(1, 0, 0), relative=True):
     return obj
 
 
-def solidify(obj, thickness=0.02, offset=-1):
-    """Give a surface (cloth, a leaf, a shell, a panel) a real thickness so it isn't paper-thin."""
+def solidify(obj, thickness=0.02, offset=-1, even=True):
+    """Give a surface (cloth, a leaf, a shell, a panel) a real thickness so it isn't paper-thin. `even` keeps the
+    thickness the same round bends; turn it off for cloth with sharp hem teeth, where it can blow a corner up."""
     s = obj.modifiers.new("Solidify", "SOLIDIFY")
     s.thickness = thickness
     s.offset = offset
-    s.use_even_offset = True
+    s.use_even_offset = even
     return obj
 
 
@@ -853,7 +854,7 @@ def _sheet(name, cols, rows, point, toward, stripes, thick, mat, coll, at):
     elif mat is not None:
         assign(obj, mat)
     if thick > 0:
-        solidify(obj, thick)
+        solidify(obj, thick, even=False)  # even thickness blows up at the hem's sharp notches
         apply(obj)
     obj.data.shade_smooth()
     obj.data.set_sharp_from_angle(angle=math.radians(50))
