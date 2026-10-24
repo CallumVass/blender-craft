@@ -17,7 +17,7 @@ clip is an action the renderer, `inspect` and `export` all read.
 
 import math
 
-from mathutils import Vector
+from mathutils import Euler, Matrix, Vector
 
 from craft import anim, iso, mat, mesh, rig, scene
 
@@ -55,11 +55,13 @@ def on_rifle(t):
 
 
 UP = Vector((0, 0, 0.05))
+BELOW = Vector((0, 0, 1)) - DIR * DIR.z  # the hands hold the rifle from under it
+BELOW = -0.06 * BELOW.normalized()
 extra = [
-    ("aim", (-0.14, 0, 1.30), (-0.14, 0, 1.42), "chest", False),  # raising the rifle pivots here
+    ("aim", (-0.14, 0, 1.30), (-0.14, 0, 1.42), "chest", False),  # the ready pose and the walk pivot here
     ("rifle", tuple(BUTT), tuple(MUZZLE), "aim", False),
-    ("grip.R", tuple(on_rifle(0.24)), tuple(on_rifle(0.24) + UP), "rifle", False),
-    ("grip.L", tuple(on_rifle(0.48)), tuple(on_rifle(0.48) + UP), "rifle", False),
+    ("grip.R", tuple(on_rifle(0.30) + BELOW), tuple(on_rifle(0.30) + BELOW + UP), "rifle", False),  # the wrist of the stock
+    ("grip.L", tuple(on_rifle(0.50) + BELOW), tuple(on_rifle(0.50) + BELOW + UP), "rifle", False),  # under the barrel, as far as the arm reaches
     ("elbow.R", (-0.75, 0.40, 1.10), (-0.75, 0.40, 1.20), "chest", False),  # elbows bend toward these
     ("elbow.L", (0.75, 0.40, 1.10), (0.75, 0.40, 1.20), "chest", False),
     ("flash", tuple(MUZZLE), tuple(MUZZLE + DIR * 0.08), "rifle", False),
@@ -226,21 +228,64 @@ for f, breathe, shift, look in ((1, 0, 0, 0), (13, 1, 1, 10), (25, 0.3, 0, 0), (
 anim.key(pb["flash"], "scale", {1: (0.001,) * 3})
 anim.loop(arm, period=48)
 
-# ---- shoot (26 frames, not a loop): raise, aim, fire (recoil, muzzle flash, the chest rocks back), settle, lower.
-# Sprite frames fall on 1, 6, 11, 16, 21, 26, so the keys sit there too.
+# ---- shoot (26 frames, not a loop): raise, shoulder and aim, fire (kick, muzzle flash), recover, lower. The rifle is
+# posed as a hold: where the butt sits on the chest, which way the muzzle points. The body turns a quarter away
+# (right shoulder back) so the left hand reaches under the barrel, the head turns down onto the stock, and the
+# elbows stay down. Sprite frames fall on 1, 6, 11, 16, 21, 26, so the keys sit there too.
+RIFLE_REST = bones["rifle"].matrix_local
+_prev = {}
+
+
+def hold(butt, yaw, pitch, back=0.0, roll=0.0):
+    """Rifle bone (location, rotation in degrees) for the butt at `butt` and the muzzle `yaw` degrees left of the
+    chest's front and `pitch` up, both in the chest's rest frame; `back` m pulls it back along the barrel."""
+    y, p = math.radians(yaw), math.radians(pitch)
+    d = Vector((math.sin(y) * math.cos(p), -math.cos(y) * math.cos(p), math.sin(p)))
+    rot = DIR.rotation_difference(d).to_matrix() @ RIFLE_REST.to_3x3()
+    rot = Matrix.Rotation(math.radians(roll), 3, d) @ rot
+    basis = RIFLE_REST.inverted() @ (Matrix.Translation(butt - d * back) @ rot.to_4x4())
+    _prev["e"] = basis.to_euler("XYZ", _prev.get("e", Euler((0, 0, 0))))
+    return tuple(basis.translation), tuple(math.degrees(a) for a in _prev["e"])
+
+
+def elbow_at(side, at):
+    """Location of the elbow pole bone that puts it at `at` (the chest's rest frame)."""
+    b = bones[f"elbow.{side}"]
+    return tuple(b.matrix_local.to_3x3().inverted() @ (Vector(at) - b.head_local))
+
+
+SHOULDER = Vector((-0.15, -0.10, 1.44))  # the butt, in the pocket of the right shoulder
+SHOT = {  # frame: (rifle hold, hips/spine/chest twist and chest lean, head (nod, turn, tilt), elbow poles R, L)
+    6: (hold(Vector((-0.17, -0.04, 1.20)), 14, 24), (-4, -3, -3, 2), (0, 8, 0), ((-0.5, 0.15, 0.98), (0.35, 0.05, 0.95))),
+    11: (hold(SHOULDER, 24, 2), (-9, -7, -8, 5), (7, 22, -6), ((-0.40, 0.0, 0.95), (0.25, -0.10, 0.90))),
+    16: (hold(SHOULDER, 24, 11, back=0.09), (-9, -7, -8, -1), (1, 22, -6), ((-0.40, 0.0, 0.95), (0.25, -0.10, 0.90))),
+    21: (hold(SHOULDER, 24, 5, back=0.02), (-8, -6, -7, 3), (5, 20, -4), ((-0.42, 0.05, 0.97), (0.28, -0.05, 0.92))),
+}
 anim.clip(arm, "shoot")
-AIM = {1: ((0, 0, 0), 0), 6: ((0, 0.22, 0.12), 14), 11: ((0, 0.40, 0.27), 32),
-       16: ((0, 0.40, 0.27), 27), 21: ((0, 0.40, 0.27), 31), 26: ((0, 0, 0), 0)}
-for f, (loc, pitch) in AIM.items():
-    anim.key(pb["aim"], "location", {f: loc})
-    anim.key(pb["aim"], "rotation_euler", {f: (pitch, 0, 0)})
-for f, y in ((1, 0), (11, 0), (16, -0.07), (21, 0), (26, 0)):
-    anim.key(pb["rifle"], "location", {f: (0, y, 0)})
-for f, lean in ((1, 0), (6, 2), (11, 5), (16, -2), (21, 4), (26, 0)):
-    anim.key(pb["chest"], "rotation_euler", {f: (lean, 0, 0)})
+READY = {"loc": (0, 0, 0), "rot": (0, 0, 0)}
+for f in (1, 26):
+    anim.key(pb["rifle"], "location", {f: (0, 0, 0)})
+    anim.key(pb["rifle"], "rotation_euler", {f: (0, 0, 0)})
+    anim.key(pb["elbow.R"], "location", {f: (0, 0, 0)})
+    anim.key(pb["elbow.L"], "location", {f: (0, 0, 0)})
+    anim.key(pb["hips"], "rotation_euler", {f: (0, 0, 0)})
+    anim.key(pb["spine"], "rotation_euler", {f: (0, 0, 0)})
+    anim.key(pb["chest"], "rotation_euler", {f: (0, 0, 0)})
+    anim.key(pb["head"], "rotation_euler", {f: (0, 0, 0)})
+    anim.key(pb["hips"], "location", {f: (0, 0, 0)})
+    anim.key(pb["aim"], "rotation_euler", {f: (0, 0, 0)})
+anim.key(pb["aim"], "location", {1: (0, 0, 0)})
+for f, ((loc, rot), (hips, spine, chest, lean), (nod, turn, tilt), (er, el)) in SHOT.items():
+    anim.key(pb["rifle"], "location", {f: loc})
+    anim.key(pb["rifle"], "rotation_euler", {f: rot})
+    anim.key(pb["elbow.R"], "location", {f: elbow_at("R", er)})
+    anim.key(pb["elbow.L"], "location", {f: elbow_at("L", el)})
+    anim.key(pb["hips"], "rotation_euler", {f: (0, hips, 0)})
+    anim.key(pb["spine"], "rotation_euler", {f: (0, spine, 0)})
+    anim.key(pb["chest"], "rotation_euler", {f: (lean, chest, 0)})
+    anim.key(pb["head"], "rotation_euler", {f: (nod, turn, tilt)})
 for f, drop in ((1, 0), (11, -0.03), (16, -0.04), (21, -0.03), (26, 0)):
     anim.key(pb["hips"], "location", {f: (0, drop, 0)})
-anim.key(pb["head"], "rotation_euler", {1: (0, 0, 0), 11: (6, 0, 0), 21: (6, 0, 0), 26: (0, 0, 0)})
 anim.key(pb["flash"], "scale", {1: (0.001,) * 3, 15: (0.001,) * 3, 16: (1, 1, 1), 17: (0.001,) * 3}, interp="CONSTANT")
 
 
