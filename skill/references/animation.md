@@ -78,13 +78,24 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
 - **Skinned** (`rig.skin(mesh, arm)`): one continuous body. Auto weights need a single closed mesh with bones
   inside it; the return value is the count of unweighted vertices and must be 0. Join loose parts or attach
   them rigidly instead.
-- `rig.biped(height)` gives a humanoid skeleton facing -Y with `.L/.R` names (`hips`, `spine`, `chest`, `neck`,
+- `rig.biped(height, build=)` gives a humanoid skeleton facing -Y with `.L/.R` names (`hips`, `spine`, `chest`, `neck`,
   `head`, `shoulder`, `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`). Bone rotations from
   `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: positive X swings a
   thigh or upper arm backward and bends the knee; negative X brings a limb forward; positive X on the spine
   leans forward. `hips`, `spine`, `chest`, `neck` and `head` all point up, so their local Y is world up and local X
   is the model's left: `location` (0, z, 0) on `hips` is a vertical bob (only `hips` takes `location`; the others are
   connected to their parent, so it does nothing on them). `rig.axes(arm, bone)` prints any bone's frame.
+- **Any height and build.** `build=` is `"adult"` (the default, exactly the 1.8 m skeleton scaled), `"child"` (height 1.1-1.3: head over a
+  quarter of it, short legs, short arms), `"dwarf"` (about 1.4: short legs, broad torso, big head and hands) or `"heroic"` (long
+  legs, broad shoulders), or a dict of ratios (fractions of height; `rig.BUILDS["adult"]` lists them) laid over a preset:
+  `build={"build": "child", "head_size": 0.3}`. Bone names and hierarchy never change, so `rig.legs`, clips and exporters work on
+  every build. Don't hardcode a 1.8 m figure's metres into the parts: `m = rig.measure(arm)` (or `rig.measure(height=, build=)`
+  before the rig exists, to place extra bones) gives the height, head, shoulder and hip width, chest and pelvis sizes, each limb
+  segment's `length` and suggested `thick`ness, hand and boot sizes, and heights (`m.z.hip`, `m.z.neck`...). Thicknesses and
+  the head are game proportions at `chunky=1` (head a fifth of an adult's height); `chunky=0.7` is closer to true. For a prop or
+  pose written once in adult metres (a rifle's grip, an elbow pole), `m.fit((x, y, z))` gives the same spot on this figure, and
+  `m.s` (height / 1.8) scales bobs and prop sizes. `rig.legs` sizes its stride and lift to the legs. `examples/iso_soldier.py` is
+  built this way: set `H, BUILD` at its top.
 - **Custom bones** (`rig.armature`): a bone's local Y runs along it, head to tail; X and Z turn round that
   (an optional 6th tuple item is its roll in degrees). For a vertical bone, rotating about local Z swings it in
   the frontal plane (an arm out to the side), X swings it front to back. Mirrored limbs negate, and a bone that
@@ -119,7 +130,7 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
 
 ## A walk cycle (biped, 24 frames)
 
-| Frame | Pose | Thigh L / R (X°) | Shin L / R (X°) | Hips height (1.8 m figure) |
+| Frame | Pose | Thigh L / R (X°) | Shin L / R (X°) | Hips height (1.8 m figure; times `m.s` for others) |
 | --- | --- | --- | --- | --- |
 | 1 | contact: L heel forward | -25 / 20 | 5 / 10 | -0.07 (spread legs reach less far down) |
 | 4 | down: weight on L | -15 / 5 | 20 / 40 | -0.05 |

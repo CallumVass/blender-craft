@@ -36,7 +36,7 @@ Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-
 module docstrings): `scene` (reset, camera, parent, bounds, points, turn), `mesh` (box, cylinder, lathe, sweep, extrude,
 loft, stone, plank, handmade, bend, twist, drape, banner, sack, finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
 emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake, bake_clips),
-`rig` (armature, axes, biped, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
+`rig` (armature, axes, biped with builds, measure, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
 still), `iso` (the game's sprite profile, clip settings, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
 
 ## The loop
@@ -112,6 +112,8 @@ motion. Read `references/animation.md` before animating anything.
   (`anim.squash`), extend before take-off rather than on it, arrive with `anim.settle` (overshoot and back).
 - **Secondary motion is simulated, not hand-keyed:** `anim.jiggle()` for antennas, tails, ears, hair and
   hanging things (run it last); `anim.shift()` to delay a part 2-4 frames for overlap.
+- Figures of any height and build: `rig.biped(height=1.2, build="child")` (also `"dwarf"`, `"heroic"`, a dict of ratios), and size every body
+  part from `rig.measure(arm)` rather than metres, so one script serves them all (`examples/iso_soldier.py`).
 - Rigid parts use `rig.attach()`; deforming bodies `rig.skin()` (unweighted vertices must be 0). Planted feet
   need IK on the legs and foot targets, not FK rotations, or they slide: `rig.legs()` sets them up and keys a
   walk in place, and `anim.bake_clips()` bakes every clip's constraints to plain keys (`anim.bake()` for one).

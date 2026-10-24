@@ -9,6 +9,9 @@ Props (a bow, a rifle, a lantern) get bones of their own: `biped(extra=...)` bon
 at the pivot and a parent that is never posed (`root`) have the world's axes, so their keys are world metres and
 degrees. `ik()` and `stretch()` take bone names, `legs()` sets up IK legs with foot targets, and
 `anim.bake_clips()` turns it all into plain keys.
+
+`biped(build=...)` makes figures of any height and build (adult, child, dwarf, heroic) with the same bones, and
+`measure()` returns the sizes to draw their parts at, so no script hardcodes a 1.8 m adult.
 """
 
 import math
@@ -79,11 +82,57 @@ def axes(arm, bone, show=True):
     return out
 
 
-def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None, extra=()):
+# Body ratios as fractions of height, for `biped()`. The bone keys place the skeleton; the last four size the parts a
+# script draws on it (`measure()`): `head_size` the drawn head's height (a game figure's, a fifth of the height for an
+# adult), `girth` the limbs' and `chest_size` the torso's thickness, `hands` the hands' and feet's, all against adult 1.
+_ADULT = dict(
+    hip=0.53, hips=0.08, chest=0.72, neck=0.83, head=0.88,  # heights of the hip joint, hips bone length, chest, neck, head base
+    shoulder=0.82, elbow=0.63, wrist=0.47, hand=0.09,  # arm joint heights, hand bone length
+    knee=0.28, ankle=0.05, foot=0.08, toe=0.015,  # leg joint heights, foot bone length, toe height
+    shoulder_in=0.02, shoulder_w=0.1, elbow_w=0.12, wrist_w=0.13, hand_w=0.135,  # arm x: collar, then the joints outward
+    hip_w=0.06, stance=0.065,  # leg x: hip joint, knee and ankle
+    head_size=0.2, girth=1.0, chest_size=1.0, hands=1.0)
+BUILDS = {
+    "adult": _ADULT,
+    "child": dict(_ADULT, hip=0.45, hips=0.075, chest=0.66, neck=0.76, head=0.81, shoulder=0.73, elbow=0.575, wrist=0.415,
+                  hand=0.08, knee=0.235, ankle=0.045, foot=0.085, shoulder_w=0.095, elbow_w=0.105, wrist_w=0.115,
+                  hand_w=0.12, hip_w=0.055, stance=0.06, head_size=0.3, chest_size=0.9, hands=1.1),
+    "dwarf": dict(_ADULT, hip=0.40, chest=0.62, neck=0.78, head=0.83, shoulder=0.77, elbow=0.58, wrist=0.40, hand=0.10,
+                  knee=0.20, foot=0.09, shoulder_w=0.125, elbow_w=0.145, wrist_w=0.155, hand_w=0.16, hip_w=0.075,
+                  stance=0.085, head_size=0.25, girth=1.2, chest_size=1.25, hands=1.3),
+    "heroic": dict(_ADULT, hip=0.55, chest=0.735, neck=0.85, head=0.90, shoulder=0.84, elbow=0.645, wrist=0.48,
+                   hand=0.095, knee=0.29, foot=0.085, shoulder_w=0.115, elbow_w=0.13, wrist_w=0.14, hand_w=0.145,
+                   head_size=0.185, girth=1.1, chest_size=1.18, hands=1.1),
+}
+
+
+def _ratios(build):
+    """The ratio table for a build: a preset name, or a dict of overrides (with an optional "build" key naming the
+    preset they start from, default "adult"). Unknown names are an error, and so is a skeleton that doesn't stack."""
+    base, over = (build, {}) if isinstance(build, str) else (build.get("build", "adult"), dict(build))
+    over.pop("build", None)
+    if base not in BUILDS:
+        raise ValueError(f"unknown build {base!r}: {', '.join(BUILDS)}")
+    bad = sorted(set(over) - set(_ADULT))
+    if bad:
+        raise ValueError(f"unknown ratio {', '.join(bad)}: {', '.join(_ADULT)}")
+    r = {**BUILDS[base], **over}
+    if not 0 < r["ankle"] < r["knee"] < r["hip"] < r["hip"] + r["hips"] < r["chest"] < r["neck"] < r["head"] < 1:
+        raise ValueError("build: ankle < knee < hip < hip + hips < chest < neck < head < 1 must hold (fractions of height)")
+    return r, base
+
+
+def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None, extra=(), build="adult"):
     """A humanoid skeleton `height` tall, standing on z=0 and facing -Y, with .L/.R names (so
     Blender's mirror tools and most retargeters understand it). `extra` bones, in the same tuple format as
     `armature()`, are added after the standard ones and may name them as parents (a weapon bone under
     "chest", IK pole bones, a muzzle flash).
+
+    `build` sets the proportions, with the same bone names and hierarchy whatever it is, so `legs()`, `anim` and the
+    exporters work on any: "adult" (the default, 1.8 m), "child" (use height 1.1-1.3: big head, short legs and arms),
+    "dwarf" (about 1.4: short legs, broad, big head and hands), "heroic" (long legs, broad shoulders). A dict
+    overrides single ratios (fractions of height, see `BUILDS["adult"]`; "build" names the preset to start from):
+    `build={"build": "child", "head_size": 0.3}`. Size the parts you draw with `measure(arm)`, not with metres.
 
     Frames for keys: `hips`, `spine`, `chest`, `neck` and `head` point up, so their local Y is world up (a
     `location` of (0, z, 0) on `hips` is a vertical bob; only `hips` takes `location`, the others are connected
@@ -91,28 +140,117 @@ def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None, extra=()):
     own rest axes, whatever its parent's (`axes()` prints them), carried along by the parent's pose: under a
     `chest` that is turned, its `location` and `rotation` turn with it. Parented to `root` (never posed), its
     axes are the world's."""
-    h = height
-    hip, chest, neck, head = h * 0.53, h * 0.72, h * 0.83, h * 0.88
-    sh, el, wr = h * 0.82, h * 0.63, h * 0.47
+    r, base = _ratios(build)
+    arm = armature(name, _biped_bones(height, r) + list(extra), at=at, coll=coll)
+    arm["craft_build"] = base if isinstance(build, str) else f"{base}+"
+    arm["craft_sizes"] = {k: float(r[k]) for k in ("head_size", "girth", "chest_size", "hands")}
+    return arm
+
+
+def _biped_bones(h, r):
+    """The standard skeleton's bones for height `h` and ratio table `r`, as `armature()` takes them."""
+    hip, chest, neck, head = h * r["hip"], h * r["chest"], h * r["neck"], h * r["head"]
+    sh, el, wr = h * r["shoulder"], h * r["elbow"], h * r["wrist"]
+    top = hip + h * r["hips"]
     bones = [
         ("root", (0, 0, 0), (0, 0.25 * h / 1.8, 0), None, False),
-        ("hips", (0, 0, hip), (0, 0, hip + h * 0.08), "root"),
-        ("spine", (0, 0, hip + h * 0.08), (0, 0, chest), "hips"),
+        ("hips", (0, 0, hip), (0, 0, top), "root"),
+        ("spine", (0, 0, top), (0, 0, chest), "hips"),
         ("chest", (0, 0, chest), (0, 0, neck), "spine"),
         ("neck", (0, 0, neck), (0, 0, head), "chest"),
         ("head", (0, 0, head), (0, 0, h), "neck"),
     ]
     for side, s in (("L", 1), ("R", -1)):
         bones += [
-            (f"shoulder.{side}", (s * h * 0.02, 0, sh), (s * h * 0.1, 0, sh), "chest"),
-            (f"upper_arm.{side}", (s * h * 0.1, 0, sh), (s * h * 0.12, 0.01, el), f"shoulder.{side}"),
-            (f"forearm.{side}", (s * h * 0.12, 0.01, el), (s * h * 0.13, -0.01, wr), f"upper_arm.{side}"),
-            (f"hand.{side}", (s * h * 0.13, -0.01, wr), (s * h * 0.135, -0.02, wr - h * 0.09), f"forearm.{side}"),
-            (f"thigh.{side}", (s * h * 0.06, 0, hip), (s * h * 0.065, -0.01, h * 0.28), "hips"),
-            (f"shin.{side}", (s * h * 0.065, -0.01, h * 0.28), (s * h * 0.065, 0.02, h * 0.05), f"thigh.{side}"),
-            (f"foot.{side}", (s * h * 0.065, 0.02, h * 0.05), (s * h * 0.065, -h * 0.08, h * 0.015), f"shin.{side}"),
+            (f"shoulder.{side}", (s * h * r["shoulder_in"], 0, sh), (s * h * r["shoulder_w"], 0, sh), "chest"),
+            (f"upper_arm.{side}", (s * h * r["shoulder_w"], 0, sh), (s * h * r["elbow_w"], 0.01, el), f"shoulder.{side}"),
+            (f"forearm.{side}", (s * h * r["elbow_w"], 0.01, el), (s * h * r["wrist_w"], -0.01, wr), f"upper_arm.{side}"),
+            (f"hand.{side}", (s * h * r["wrist_w"], -0.01, wr), (s * h * r["hand_w"], -0.02, wr - h * r["hand"]), f"forearm.{side}"),
+            (f"thigh.{side}", (s * h * r["hip_w"], 0, hip), (s * h * r["stance"], -0.01, h * r["knee"]), "hips"),
+            (f"shin.{side}", (s * h * r["stance"], -0.01, h * r["knee"]), (s * h * r["stance"], 0.02, h * r["ankle"]), f"thigh.{side}"),
+            (f"foot.{side}", (s * h * r["stance"], 0.02, h * r["ankle"]), (s * h * r["stance"], -h * r["foot"], h * r["toe"]), f"shin.{side}"),
         ]
-    return armature(name, bones + list(extra), at=at, coll=coll)
+    return bones
+
+
+class Sizes(dict):
+    """What `measure()` returns: a dict whose keys are also attributes (`m.head`, `m.thick.thigh`)."""
+    __getattr__ = dict.__getitem__
+
+
+def measure(arm=None, chunky=1.0, height=1.8, build="adult", at=(0, 0, 0)):
+    """The sizes of a `biped()` figure, in metres, so a script draws every body part from them instead of
+    hardcoding a 1.8 m adult, and one script serves any height and build. Read from the rig `arm`, or, before it
+    exists (to place its extra bones), from the `height` and `build` you are about to give `biped()`. The
+    thicknesses and the head are game proportions at `chunky` 1 (the head a fifth of an adult's height, as in
+    `examples/iso_soldier.py`); `chunky` 0.7 is about true to life, 1.3 a cartoon. Lengths are the bones' and
+    never change with it.
+
+        m = rig.measure(arm)
+        m.height, m.s                    # the height, and its size against 1.8 m (scale poses and bobs by m.s)
+        m.head, m.head_w, m.head_d       # the drawn head: height, width, depth (it reaches down over the neck)
+        m.shoulder_w, m.hip_w            # between the shoulder joints, between the hip joints
+        m.chest_w, m.chest_d, m.waist_w, m.pelvis_w, m.pelvis_d   # the torso's widths and depths
+        m.length.<seg>, m.thick.<seg>    # seg: upper_arm forearm hand thigh shin foot neck; thickness (not hand, foot)
+        m.hand_w, m.hand_d, m.hand_l     # a mitten; m.foot_len, m.foot_w, m.foot_h: a boot, heel to toe, its width and height
+        m.toe                            # (y, z) of the boot's toe at rest, for `legs(arm, toe=m.toe)`
+        m.z.<mark>                       # heights: hip waist chest neck head crown shoulder elbow wrist knee ankle
+        m.fit((x, y, z))                 # a point worked out for the 1.8 m adult -> the same spot on this figure
+
+    `fit` is for props and poses written once in adult metres (a rifle's grip, where an elbow points): x follows the
+    shoulder width, y the size, z runs piecewise between the hip, shoulder and crown. Body parts take the named sizes."""
+    if arm is not None:
+        w = arm.matrix_world
+        ends = {b.name: (w @ b.head_local, w @ b.tail_local) for b in arm.data.bones}
+        r = dict(_ADULT)
+        r.update({k: float(v) for k, v in (arm.get("craft_sizes") or {}).items()})
+        origin = w.translation
+    else:
+        ratios, _ = _ratios(build)
+        origin = Vector(at)
+        ends = {b[0]: (Vector(b[1]) + origin, Vector(b[2]) + origin) for b in _biped_bones(height, ratios)}
+        r = ratios
+    pt = lambda b, end: ends[b][0 if end == "head" else 1]
+    z0 = origin.z
+    h = pt("head", "tail").z - z0
+    c = chunky
+    girth, chest, hands = r["girth"] * c, r["chest_size"] * c, r["hands"] * c
+    mark = {"hip": pt("hips", "head").z, "waist": pt("hips", "tail").z, "chest": pt("chest", "head").z,
+            "neck": pt("neck", "head").z, "head": pt("head", "head").z, "crown": pt("head", "tail").z,
+            "shoulder": pt("upper_arm.L", "head").z, "elbow": pt("forearm.L", "head").z, "wrist": pt("hand.L", "head").z,
+            "knee": pt("shin.L", "head").z, "ankle": pt("foot.L", "head").z}
+    length = {k: (pt(b, "tail") - pt(b, "head")).length for k, b in
+              (("upper_arm", "upper_arm.L"), ("forearm", "forearm.L"), ("hand", "hand.L"), ("thigh", "thigh.L"),
+               ("shin", "shin.L"), ("foot", "foot.L"), ("neck", "neck"))}
+    # adult thicknesses in fractions of height: the soldier's sleeves, trousers and neck
+    thick = {"upper_arm": 0.0833 * h * girth, "forearm": 0.0639 * h * girth, "thigh": 0.1194 * h * girth,
+             "shin": 0.0833 * h * girth, "neck": 0.0722 * h * (girth + chest) / 2}
+    head = r["head_size"] * h * c
+    shoulder_w = abs(pt("upper_arm.L", "head").x - pt("upper_arm.R", "head").x)
+    hip_w = abs(pt("thigh.L", "head").x - pt("thigh.R", "head").x)
+    foot_len = 0.1611 * h * hands
+    out = Sizes(
+        height=h, s=h / 1.8, head=head, head_w=0.9 * head, head_d=0.95 * head,
+        shoulder_w=shoulder_w, hip_w=hip_w,
+        chest_w=0.2611 * h * chest, chest_d=0.1722 * h * (girth * chest) ** 0.5, waist_w=0.2222 * h * chest,
+        pelvis_w=0.2083 * h * (hip_w / (0.12 * h)) * girth ** 0.5, pelvis_d=0.1444 * h * girth ** 0.5,
+        length=Sizes(length), thick=Sizes(thick), z=Sizes(mark),
+        hand_w=0.0889 * h * hands, hand_d=0.0833 * h * hands, hand_l=0.0944 * h * hands,
+        foot_len=foot_len, foot_w=0.0833 * h * hands, foot_h=0.0833 * h,
+        toe=(pt("foot.L", "head").y - 0.8276 * foot_len, z0))
+    # fit: x by shoulder width, y by size, z piecewise between adult landmarks and this figure's
+    adult_z = (0.0, 0.53 * 1.8, 0.82 * 1.8, 1.8)
+    here_z = (0.0, mark["hip"] - z0, mark["shoulder"] - z0, mark["crown"] - z0)
+    kx, ky = shoulder_w / (2 * 0.1 * 1.8), h / 1.8
+
+    def fit(p):
+        x, y, z = p
+        i = 0 if z < adult_z[1] else 1 if z < adult_z[2] else 2
+        t = (z - adult_z[i]) / (adult_z[i + 1] - adult_z[i])
+        return Vector((origin.x + x * kx, origin.y + y * ky, z0 + here_z[i] + t * (here_z[i + 1] - here_z[i])))
+
+    out["fit"] = fit
+    return out
 
 
 def skin(obj, arm, method="auto"):
@@ -208,7 +346,7 @@ class Legs:
     def __init__(self, arm, toe=None, floor=None, pole=1.0, pole_angle=-90):
         bones = arm.data.bones
         self.arm = arm
-        self.s = bones["head"].tail_local.z / 1.8  # the figure's size against the 1.8 m the numbers are for
+        self.s = bones["thigh.L"].head_local.z / (0.53 * 1.8)  # the legs' size against an adult 1.8 m's, which the numbers are for
         self.floor = -0.014 * self.s if floor is None else floor  # the rest ankle is a hair high: sole on the ground
         self.pole_distance = pole * self.s
         w = arm.matrix_world

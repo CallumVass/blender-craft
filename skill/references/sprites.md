@@ -108,7 +108,8 @@ bevels say "program" however the tones are drawn.
   limbs and posts; stones of different sizes and heights; spheres scaled a little unevenly (`mesh.blob`); a roof
   that sags, a hood that droops, a hat tilted. Symmetry is for machines: shift the weight, cant the head.
 - **Cloth** (awnings, tarps, banners, tents) is `mesh.drape` / `mesh.banner`: it sags, folds softly and has a scalloped or ragged hem,
-  with `stripes=` as material slots, and its wide folds survive the painted bands (see `modelling.md`).
+  with `stripes=` as material slots, and its wide folds survive the painted bands (see `modelling.md`). Other figures than the 1.8 m adult
+  (a child, a dwarf) are `rig.biped(build=...)` sized with `rig.measure`, not a scaled adult: `iso_soldier.py` at the top.
 - **Chunky, exaggerated silhouettes:** bigger hands, boots and heads than real, a thick bow, overhangs and
   steps that stick out. The silhouette is most of what a sprite says at 47 px.
 - **Colour-designed materials:** choose a local colour for every part, not a default grey: 6-8 colours for a

@@ -9,6 +9,7 @@ physics and every export.
 | --- | --- |
 | Adult person | 1.7–1.8 tall, shoulders 0.45 wide, head 0.23 tall (about 1/7.5 of height) |
 | Stylised hero / chibi | 6–7 heads tall / 2–3 heads tall |
+| Child (6 years) / dwarf | 1.15 tall, head about 1/6 (1/4 stylised), legs 45% of height / 1.3-1.5 tall, broad, legs 40%: `rig.biped(build="child" / "dwarf")` |
 | Door | 0.9 × 2.1, frame 0.1 deep |
 | Ceiling | 2.4–2.7 per storey; a house storey with floor ≈ 3 |
 | Table / desk | 0.75 high; chair seat 0.45, chair back 0.9 |
