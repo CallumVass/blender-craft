@@ -136,8 +136,12 @@ command checks cropping, the ground point, feet sliding and the team mask, and p
 matches a walk and the source frames each clip samples (`iso.clip(...)` in the script sets a clip's frames, fps
 and loop; `frames="keys"` samples the keyed poses). `--zoom` writes a 6x close-up; `game.png` shows the unit in
 three team colours and, with `--with other.json`, beside other assets. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
-are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas. Model for the hand-made
-look too (irregular shapes, chunky silhouettes, a chosen colour per part) and hold key poses (`frames="keys"`).
+are the worked ones. The check loop is the sprites preview, not `look`: `preview/game.png` (1x and 2x) and
+`clip-*.png`, with `--facings 1 --clips <one>` for speed (it writes to `quick/`, leaving the full sheets alone). Judge
+readability at 1x: silhouette, value contrast between parts, team colour on big areas (in `game.png`'s team-colour
+row: the raw sheet's `Team` grey looks cream). The -Y face is the lit one, so doors and counters go on -Y (`scene.turn`
+if they ended up elsewhere). Model for the hand-made look too (irregular shapes, chunky silhouettes, a chosen colour per
+part) and hold key poses (`frames="keys"`; an IK walk is keyed on every frame, so give it a count instead).
 
 ## Roblox
 

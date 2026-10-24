@@ -535,7 +535,8 @@ HELP = {
                          pixels and `colors` 24 shared), or the plain lit render (reads as CG).
                          paint {bands, ss, soft, flat, turn, lines {...}, rim, spec, grain {...}, snap, ...}
                          changes single knobs of the style (references/sprites.md lists them)
-  --clips walk,idle      which actions, in this order (default: all, by name)
+  --clips walk,idle      which actions, in this order (default: all, by name). On a unit a subset is a quick run: it
+                         writes to quick/ under the output folder, in the cell of the full sheet
   --frames 8 | walk=8,idle=4 | shoot=keys   how many frames of each clip, spread evenly (default by name: idle 4,
                          walk 8, attack/shoot 6, death 6, else 8), or `keys` for exactly the clip's keyed
                          frames. A loop never repeats its first frame at the end. The command prints the source
@@ -545,7 +546,9 @@ HELP = {
   --fps 10 | walk=10     playback rate written to the JSON (default: idle 4, walk 10, run 12, attack 10, death 8)
   --facings 8|16|4|1     units turn through this many directions (S, SW, W, NW, N, NE, E, SE; 0 faces the
                          viewer). 1 renders once with the axes on the tile grid: a building or prop
-                         (or iso.mark('building', footprint=(2, 2)) in the script)
+                         (or iso.mark('building', footprint=(2, 2)) in the script); on a unit (one with an
+                         armature, or iso.mark('unit')) it renders just the first facing, in the full sheet's cell.
+                         Fewer facings than the profile's write to quick/ under the output folder
   --zoom [clip/facing/frame]   preview/zoom.png: a key frame per facing (of the first clip that isn't idle), or the
                          given ones (clip/facing/frame as named in the JSON; shoot/SW/3, shoot/SW, shoot,
                          comma separated), cropped at 6x nearest-neighbour: judge faces and held props there

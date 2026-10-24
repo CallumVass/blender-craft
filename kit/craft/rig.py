@@ -83,7 +83,14 @@ def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None, extra=()):
     """A humanoid skeleton `height` tall, standing on z=0 and facing -Y, with .L/.R names (so
     Blender's mirror tools and most retargeters understand it). `extra` bones, in the same tuple format as
     `armature()`, are added after the standard ones and may name them as parents (a weapon bone under
-    "chest", IK pole bones, a muzzle flash)."""
+    "chest", IK pole bones, a muzzle flash).
+
+    Frames for keys: `hips`, `spine`, `chest`, `neck` and `head` point up, so their local Y is world up (a
+    `location` of (0, z, 0) on `hips` is a vertical bob; only `hips` takes `location`, the others are connected
+    to their parent) and local X is the model's left (+X, `rotation` X leans forward). An extra bone keys in its
+    own rest axes, whatever its parent's (`axes()` prints them), carried along by the parent's pose: under a
+    `chest` that is turned, its `location` and `rotation` turn with it. Parented to `root` (never posed), its
+    axes are the world's."""
     h = height
     hip, chest, neck, head = h * 0.53, h * 0.72, h * 0.83, h * 0.88
     sh, el, wr = h * 0.82, h * 0.63, h * 0.47

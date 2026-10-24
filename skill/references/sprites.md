@@ -11,8 +11,14 @@ blender-craft sprites examples/iso_grass.py --tile         # a ground tile
 
 It writes `sprites/<id>/` beside the script (or `--to dir`): the sheets, a JSON atlas and `preview/`. **Read
 `preview/clip-<clip>.png` and `preview/game.png` every time**, fix the script, run again. It exits 1 on errors,
-so run it until it is clean. `blender-craft sprites --help` lists every option. **Iterate fast:** `--clips walk
---facings 1` renders one clip from one side in a few seconds; do the full 8 facings once the pose reads.
+so run it until it is clean. `blender-craft sprites --help` lists every option.
+
+**The check loop for sprites** is these previews, not `look` (which judges shape in 3D, from views the game never
+shows): `preview/game.png` at 1x and 2x first, `clip-<clip>.png` for the poses. **Iterate fast** with `--facings 1
+--clips walk`: one clip from one side in a few seconds, as the first facing (S) of the full sheet with the same cell
+and ground point (a rigged model or one marked `iso.mark("unit")` stays a unit; mark a static piece `building` or
+`prop`). A narrowed run of a unit (`--clips` a subset, `--facings` fewer than the profile's) writes to `quick/` under the output
+folder, so it never overwrites the full sheets beside it; do the full 8 facings once the pose reads.
 
 ## One profile per game
 
@@ -50,6 +56,13 @@ every sprite is lit from the upper left. Turn the camera instead and each facing
 which no game can hide. Index 0 faces the viewer (the model's front, -Y, points at the camera), then clockwise
 on screen: S, SW, W, NW, N, NE, E, SE (16: S, SSW, SW, ...). `iso.facing_angle(profile, i)` is the turn.
 
+**Which face is lit.** Of the two faces the camera sees, the -Y face (screen lower-left) is lit and the +X face
+(lower-right) is in shade; the top is lightest. That is the default sun (azimuth 315) in the `painted` and `pixel` styles,
+whose painted light is the sun turned 45 degrees toward the camera (`paint.turn`). The sun itself sits at -X, behind the
+model, so in `rendered` neither visible face gets direct light. Put doors, counters, windows and the interesting side of a
+building on -Y. If they ended up elsewhere, end the script with `scene.turn(-90)` (+X to -Y), `turn(90)` (-X to -Y) or
+`turn(180)` (+Y to -Y).
+
 ## Scale
 
 `px_per_m = tile_px / (tile_m * sqrt 2)` = 30.2: a 1.8 m person is **47 px** tall at the defaults, a vertical
@@ -69,7 +82,8 @@ Judge the 1x row of `game.png` first, 2x second. In order:
 - **Value contrast:** neighbouring parts differ in lightness, not only hue: light jacket, darker trousers,
   near-black boots, a pale pack. Grey-green on green grass vanishes.
 - **Team colour on the biggest area the camera sees** (a beret from above, a banner, an awning): material named
-  exactly `Team`. Small armbands are not enough alone.
+  exactly `Team`. Small armbands are not enough alone. In the sheet and `clip-*.png` the `Team` grey is light and reads
+  as cream or white: judge the team colour in `game.png`'s team-colour row, which shows the stripes in red, blue and yellow.
 - **Rim and ink:** the profile adds a warm rim light and an ink line wherever one part (object or material
   slot) meets another or the background. So split parts into separate objects or materials where you want a
   line; a joined single-material mesh has none inside. `obj["ink"] = False` makes an object draw no lines (a
@@ -131,7 +145,10 @@ Settings come from, in order of strength: the command line, the script, the prof
 `frames` is a count spread evenly (a loop never repeats its first frame at the end) or `"keys"`: exactly the
 frames the clip has keys on. A clip that plays once and is sampled between its keyed poses warns, with the keys
 it skipped: a shoot keyed on 1, 6, 11 ... sampled six times over 36 frames hits 1 and 36 only. `keys` is for
-those; for a loop use a count. The unit's cycle plays in `frames / fps` seconds, so a 24-frame walk at 8 frames
+those; for a loop use a count. `keys` is for a clip you keyed by hand: it falls back to the default count, with a
+warning, when nearly every frame is keyed, which an IK walk does (`rig.legs(...).walk` keys the feet on nearly every
+frame), and keys a frame or two off their pose for follow-through (a head lagging the chest, `anim.shift`) add keyed
+frames of their own under `keys`, so a pose is held for fewer frames than you expect. The unit's cycle plays in `frames / fps` seconds, so a 24-frame walk at 8 frames
 and 10 fps takes 0.8 s, not 1 s.
 
 ## Hold the key poses
@@ -140,6 +157,12 @@ Hand animation holds strong poses and snaps between them: an even sample of smoo
 a render. Key the extremes, `iso.clip(name, frames="keys", fps=...)`, and play them **on twos**: each pose is
 held for two ticks of a 12-15 fps game clock, so the clip's `fps` is 6-8 (a walk of 8 keyed poses at 6-8
 fps, a shoot of 6 at 6). Add a smear or an anticipation pose in the clip rather than more in-betweens.
+
+**Held poses from an IK walk:** the clip's `keyed on` line lists the feet's keys (nearly every frame), so `frames="keys"`
+cannot pick the poses out. Sample the body's own key poses with a count instead: a 24-frame walk whose hips, chest and arms
+are keyed every third frame (1, 4, 7 ... 22, as `walker.py` and `iso_soldier.py` do) gives exactly those 8 poses at
+`iso.clip("walk", frames=8, fps=6)`, or `--frames walk=8`; `samples source frames` shows where the count lands. The printed game
+speed follows `fps` (stride x fps / frames), so set `fps` to the speed you want.
 
 ## Poses that read on every frame
 
@@ -197,8 +220,9 @@ shadows fall straight down-screen. Shadows are rendered for every facing, not fl
 `iso.mark("building", footprint=(2, 2))` in the script (or `--facings 1`) renders once, not turned: the axes lie
 on the tile grid, the -Y front on the lower-left face, the +X side on the lower-right. The footprint (tiles in X
 and Y) is centred on the origin, so **the anchor is the footprint's centre**; `meta.craft.footprint_tiles` and
-`footprint_px` carry it. Keep the walls inside the footprint (the roof and steps may overhang by up to half a
-tile; it warns beyond). Don't add a ground, lights or a camera: the profile has them (the script's are removed).
+`footprint_px` carry it. Keep the walls inside the footprint. The command measures the whole model (X and Y extent, both sides
+added) against the footprint and warns only when it is more than half a tile wider (0.75 m at the defaults): an awning,
+eaves or goods sticking out less than that are not flagged, so check the footprint diamond in `game.png` yourself. Don't add a ground, lights or a camera: the profile has them (the script's are removed).
 
 Painter's sort: draw things in order of ground y. A unit's y is its anchor's. A building covers several rows,
 so sort it by the bottom corner of its footprint, `anchor_y + footprint_px.h / 2`: a unit whose ground y is

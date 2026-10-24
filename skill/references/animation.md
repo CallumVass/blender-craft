@@ -82,7 +82,9 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   `head`, `shoulder`, `upper_arm`, `forearm`, `hand`, `thigh`, `shin`, `foot`). Bone rotations from
   `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: positive X swings a
   thigh or upper arm backward and bends the knee; negative X brings a limb forward; positive X on the spine
-  leans forward. The `hips` bone points up, so its local Y is world up (bob it with `location` y).
+  leans forward. `hips`, `spine`, `chest`, `neck` and `head` all point up, so their local Y is world up and local X
+  is the model's left: `location` (0, z, 0) on `hips` is a vertical bob (only `hips` takes `location`; the others are
+  connected to their parent, so it does nothing on them). `rig.axes(arm, bone)` prints any bone's frame.
 - **Custom bones** (`rig.armature`): a bone's local Y runs along it, head to tail; X and Z turn round that
   (an optional 6th tuple item is its roll in degrees). For a vertical bone, rotating about local Z swings it in
   the frontal plane (an arm out to the side), X swings it front to back. Mirrored limbs negate, and a bone that
@@ -97,6 +99,11 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   about X. Parts that are parts of the prop `rig.attach` to it; a hand follows by IK onto a grip bone that is a
   child of the prop, so the arm follows the prop and the prop never has to follow the arm. Children of a prop
   bone (a bow's limbs, the nock) key in the prop's frame.
+- **An extra bone under a posed bone** (a weapon under `chest`): its keys are in its own rest axes, not its parent's
+  (`rig.axes` prints them: a bone built pointing up has the chest's axes, one pointing +Y has the world's), and the
+  parent's pose carries them. With the chest leaned 30 degrees, `location` (0, 0.1, 0) on the weapon moves it 10 cm
+  along the leaned chest's up, not world up. Key it relative to the parent's motion, or parent it to `root` and key
+  world metres, as for a prop.
 - **Stretch-To** works and bakes: `rig.stretch(arm, "string.U", "nock")` makes a bone stretch along its Y
   toward another bone (bow strings, ropes, bands); build the part as a thin 1 m object attached to it.
   `anim.bake` / `anim.bake_clips` bake it with the IK.
