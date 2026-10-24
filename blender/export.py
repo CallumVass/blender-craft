@@ -118,6 +118,18 @@ def select(objs):
     bpy.context.view_layer.objects.active = first
 
 
+DATA_COLOURS = {"curvature"}  # colour attributes the kit writes as data, never meant as vertex colours
+
+
+def drop_data_colours(objs):
+    """mesh.curvature() is data for mat.wear(), not a colour. Exported, it becomes a vertex colour that
+    three.js multiplies into the base colour (near black) and the glTF importer splits each material
+    over. The file is never saved, so dropping it before export costs nothing."""
+    for me in {o.data for o in objs if o.type == "MESH"}:
+        for name in DATA_COLOURS & {a.name for a in me.color_attributes}:
+            me.color_attributes.remove(me.color_attributes[name])
+
+
 def export_gltf(objs, apply_modifiers):
     anim = not spec.get("no_anim")
     kwargs = dict(
@@ -215,6 +227,7 @@ def main():
         die(f"can't export to {ext}: use .glb, .gltf, .fbx or .obj")
     craft.load.source(spec)
     objs = export_set()
+    drop_data_colours(objs)
     if spec.get("target") == "roblox":
         if not any(o.type == "MESH" for o in objs):
             die("nothing to export: no visible mesh objects")
