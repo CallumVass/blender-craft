@@ -1323,7 +1323,14 @@ def main():
         return finish(info, kind, name, out)
     if mirror:
         warns.append("--mirror flips 5 facings into 8: it only suits symmetric models (a rifle in the right hand ends up "
-                     "in the left), and flipped sprites are lit from the upper right; shadows are rendered, not flipped")
+                     "in the left); the light is made symmetric so the flip is exact, and shadows are rendered, not flipped")
+        if not iso.symmetric_sun(prof):  # a flipped sprite is only lit right under a light that is the same flipped
+            asked = prof.sun["azimuth"]
+            prof.sun = {**prof.sun, "azimuth": 0.0}
+            notes.append(f"--mirror overrides the profile's sun azimuth {asked:g} with 0 (straight up-screen): a light that is not "
+                         "symmetric about the screen's vertical axis would light the flipped facings from the wrong side. Set "
+                         '"sun": {"azimuth": 0} in the profile to light every asset of the game the same way')
+        say(f"mirror: light symmetric about the screen's vertical axis (sun azimuth {prof.sun['azimuth']:g}, a rim each side)")
     clips = plan_clips(kind, prof)
     picks = parse_zoom(spec.get("zoom"), clips, names)
     others = [a for a in (load_asset(p, prof) for p in spec.get("with") or []) if a]

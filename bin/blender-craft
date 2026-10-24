@@ -536,7 +536,8 @@ HELP = {
   --with other.json      (repeatable) put another asset's sheets in game.png's scene: buildings in a row, units
                          round them, sorted by ground y. Render the others first, with the same profile
   --mirror               render S..N and flip for the other facings: only for symmetric models (a rifle in
-                         the right hand ends up in the left, and flipped sprites are lit from the right)
+                         the right hand ends up in the left). The light is made symmetric so the flip is exact:
+                         sun azimuth 0 (up-screen, overriding the profile's) and a rim each side
   --tile                 render a ground material (iso.tile_plane) as one seamless diamond tile
   --name id              file stem (default: the script's); --to dir  output folder (default sprites/<id>/
                          beside the script)

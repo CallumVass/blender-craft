@@ -309,16 +309,28 @@ def _sun(name, direction_to_light, color, energy, angle, shadow=True):
     return scene.link(obj)
 
 
+def symmetric_sun(profile):
+    """True when the sun sits in the screen's vertical plane (azimuth 0 or 180): the light is then the same
+    flipped left to right, so a mirrored sprite is lit exactly like a rendered one."""
+    return profile.sun["azimuth"] % 180 == 0
+
+
 def lights(profile):
     """The game's light, the same for every sprite: a warm key sun from `profile.sun`, a warm rim from the
-    other side to edge the far silhouette, a weak cool fill from the camera that casts no shadow, and a
-    cool sky so shadows go blue instead of grey and the feet are a little darker than the rest."""
+    other side to edge the far silhouette (a pair, one each side, when the sun is symmetric), a weak cool
+    fill from the camera that casts no shadow, and a cool sky so shadows go blue instead of grey and the
+    feet are a little darker than the rest."""
     import bpy
     from mathutils import Vector
     from craft import scene
     out = [_sun("IsoKey", to_light(profile), (1.0, 0.80, 0.56), 4.2, 5)]
-    rim = Profile.from_dict({**profile.to_dict(), "sun": {"azimuth": (profile.sun["azimuth"] + 105) % 360, "elevation": 35}})
-    out.append(_sun("IsoRim", to_light(rim), (1.0, 0.86, 0.62), 2.2, 8, shadow=False))
+    if symmetric_sun(profile):  # a pair of rims, one each side: the whole rig is the same flipped
+        for name, az in (("IsoRim", 60), ("IsoRimB", 300)):
+            rim = Profile.from_dict({**profile.to_dict(), "sun": {"azimuth": az, "elevation": 35}})
+            out.append(_sun(name, to_light(rim), (1.0, 0.86, 0.62), 1.1, 8, shadow=False))
+    else:
+        rim = Profile.from_dict({**profile.to_dict(), "sun": {"azimuth": (profile.sun["azimuth"] + 105) % 360, "elevation": 35}})
+        out.append(_sun("IsoRim", to_light(rim), (1.0, 0.86, 0.62), 2.2, 8, shadow=False))
     old = bpy.data.objects.get("IsoFill")
     if old is not None:
         bpy.data.objects.remove(old)

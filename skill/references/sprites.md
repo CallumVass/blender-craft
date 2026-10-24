@@ -158,8 +158,12 @@ The shadow catcher uses the profile's sun, and the cell is sized to hold the sha
 ## Mirroring
 
 `--mirror` renders S, SW, W, NW, N and flips them for NE, E, SE: 5 renders instead of 8. It only suits
-symmetric models: a rifle in the right hand ends up in the left, and flipped sprites are lit from the upper
-right. Shadows are rendered, not flipped, so they still fall down-right. The command warns every time.
+symmetric models: a rifle in the right hand ends up in the left. The old games' trick keeps the light right: a
+light that is the same flipped lights a flipped sprite exactly as a rendered one. So with `--mirror` the key sun
+goes straight up-screen (azimuth 0) and the rim becomes a pair, one each side (the fill and sky already are
+symmetric). A profile whose sun is at another azimuth is overridden, and the command says so; azimuth 0 or 180
+are kept. A game that mirrors should set `"sun": {"azimuth": 0}` in its profile, so every asset is lit alike and
+shadows fall straight down-screen. Shadows are rendered for every facing, not flipped. The command warns every time.
 
 ## Buildings and footprints
 
