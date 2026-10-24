@@ -1,0 +1,13 @@
+{
+  "tile_px": 64,
+  "tile_m": 1.5,
+  "elevation": 30,
+  "facings": 8,
+  "sun": {"azimuth": 315, "elevation": 55},
+  "look": {"look": "AgX - Punchy", "exposure": 0.5},
+  "outline": {"on": true, "thickness": 1.0, "color": "#1a0f08", "inner": true},
+  "style": "painted",
+  "shadow": "baked",
+  "shadow_opacity": 0.5,
+  "colors": 24
+}
