@@ -138,7 +138,7 @@ units turn through 8 facings, each action is a clip, buildings and tiles render 
 command checks cropping, the ground point, feet sliding and the team mask, and prints the game speed that
 matches a walk and the source frames each clip samples (`iso.clip(...)` in the script sets a clip's frames, fps
 and loop; `frames="keys"` samples the keyed poses). `--zoom` writes a 6x close-up; `game.png` shows the unit in
-three team colours and, with `--with other.json`, beside other assets. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
+three team colours and, with `--with other.json`, beside other assets. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py`, `iso_stall.py` (cloth: a striped awning, a skirt, sacks) and `iso_grass.py`
 are the worked ones. The check loop is the sprites preview, not `look`: `preview/game.png` (1x and 2x) and
 `clip-*.png`, with `--facings 1 --clips <one>` for speed (it writes to `quick/`, leaving the full sheets alone). Judge
 readability at 1x: silhouette, value contrast between parts, team colour on big areas (in `game.png`'s team-colour

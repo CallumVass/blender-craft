@@ -59,7 +59,7 @@ stays put).
 | `mesh.banner(name, a, b, length, hem=, swing=)` | cloth hung from a bar: a banner, flag, curtain; hems `"swallow"`, `"pennant"`, `"scallop"`... |
 | `mesh.sack(name, size, seed, tie=)` | a filled grain sack: flat base, creased sides, a gathered neck tied with a short rope (`tie` material, own slot) and a floppy ruffle above it; each `seed` its own lean and flop |
 
-Cloth is `drape` and `banner`, not bent boxes. Make folds and hem teeth wide (a fold every half metre, a scallop every 0.2-0.4 m;
+Cloth is `drape` and `banner`, not bent boxes (`examples/iso_stall.py`: awning, valance, skirt and sacks). Make folds and hem teeth wide (a fold every half metre, a scallop every 0.2-0.4 m;
 `folds` 0.05-0.1 m reads at game scale), and put the sag where the supports are: corners on rails or posts, `edge=0` when a
 rail holds an edge straight. Fine ripples and ragged teeth under about 5 cm come out as speckle in the painted sprite style.
 

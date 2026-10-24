@@ -6,6 +6,8 @@ You build the model with the kit, run one command, and get engine-ready sheets:
 ```sh
 blender-craft sprites examples/iso_soldier.py              # a unit: 8 facings, every action is a clip
 blender-craft sprites examples/iso_house.py                # a building: iso.mark(...) in the script, one picture
+blender-craft sprites examples/iso_stall.py                # a building with cloth: awning, valance, skirt, sacks
+blender-craft sprites examples/iso_stall.py                # a building with cloth: awning, valance, skirt, sacks
 blender-craft sprites examples/iso_grass.py --tile         # a ground tile
 ```
 
@@ -108,7 +110,7 @@ bevels say "program" however the tones are drawn.
   limbs and posts; stones of different sizes and heights; spheres scaled a little unevenly (`mesh.blob`); a roof
   that sags, a hood that droops, a hat tilted. Symmetry is for machines: shift the weight, cant the head.
 - **Cloth** (awnings, tarps, banners, tents) is `mesh.drape` / `mesh.banner`: it sags, folds softly and has a scalloped or ragged hem,
-  with `stripes=` as material slots, and its wide folds survive the painted bands (see `modelling.md`). Other figures than the 1.8 m adult
+  with `stripes=` as material slots, and its wide folds survive the painted bands (see `modelling.md`; `examples/iso_stall.py` has an awning, a skirt and sacks). Other figures than the 1.8 m adult
   (a child, a dwarf) are `rig.biped(build=...)` sized with `rig.measure`, not a scaled adult: `iso_soldier.py` at the top.
 - **Chunky, exaggerated silhouettes:** bigger hands, boots and heads than real, a thick bow, overhangs and
   steps that stick out. The silhouette is most of what a sprite says at 47 px.
