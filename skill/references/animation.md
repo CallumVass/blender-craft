@@ -106,6 +106,9 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   different clips never mix). Key the body, arms and props yourself with `anim.clip(arm, name)`. Then
   `anim.bake_clips(arm, ["walk", "idle", "shoot"], helpers=legs.helpers)` bakes every clip (a clip's range is its
   own, cyclic ones stay cyclic) and removes the IK and targets: `examples/iso_soldier.py` and `walker.py`.
+- **Any other rig or object:** `bake_clips(obj, clips, helpers=[target, pole])` is not tied to bipeds: a tail with IK
+  (`rig.ik(arm, "t3", target, chain=4, pole=pole)`), Stretch-To, or a plain object with Track To / Copy Location and
+  no armature. Each helper's clip is named `<clip>.<helper name>`; a clip without one leaves it where it was.
 
 ## A walk cycle (biped, 24 frames)
 

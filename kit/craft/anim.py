@@ -194,8 +194,8 @@ def prune(action):
     for slot in action.slots:
         bag = anim_utils.action_get_channelbag_for_slot(action, slot)
         for fc in list(bag.fcurves if bag else []):
-            default = 1.0 if fc.data_path.endswith(".scale") or fc.data_path.endswith("rotation_quaternion") \
-                and fc.array_index == 0 else 0.0
+            leaf = fc.data_path.split(".")[-1]  # "scale" on an object, "pose.bones[..].scale" on a bone
+            default = 1.0 if leaf == "scale" or leaf == "rotation_quaternion" and fc.array_index == 0 else 0.0
             if all(abs(kp.co.y - default) < 1e-5 for kp in fc.keyframe_points):
                 bag.fcurves.remove(fc)
     return action
@@ -227,33 +227,47 @@ def bake(objects, start, end, name=None, prune_flat=False, keep=False, keys=None
     return out
 
 
-def bake_clips(arm, clips, helpers=()):
-    """Bake several clips of a constrained rig (IK legs and arms, Stretch-To, Copy Rotation) to plain keys: one
-    action per clip, named as the clip, ready for the renderer, `inspect` and `export`.
+def _hold(obj):
+    """What a helper's pose is now, to put back with `_restore`."""
+    return (tuple(obj.location), obj.rotation_mode, tuple(obj.rotation_euler), tuple(obj.rotation_quaternion), tuple(obj.scale))
 
-    `clips` are the names of the actions on `arm`. A clip's range is its own (a cyclic one bakes the closing
-    frame too, then drops it); cyclic clips stay cyclic. `helpers` are objects the constraints follow (foot
-    targets, pole empties: `rig.legs(...).helpers`): in each clip a helper plays its clip `<clip>.<helper name>`
-    if it has one, else `rest.<helper name>`. Afterwards every constraint is removed from the rig and the helpers
-    and their clips are deleted. The "sprite" settings of `iso.clip` carry over, and a baked clip remembers the
-    frames it was keyed on."""
+
+def _restore(obj, held):
+    ad = obj.animation_data
+    if ad:
+        ad.action = None
+    obj.location, obj.rotation_mode, obj.rotation_euler, obj.rotation_quaternion, obj.scale = held
+
+
+def bake_clips(arm, clips, helpers=()):
+    """Bake several clips of a constrained rig (IK legs and arms or a tail, Stretch-To, Copy Rotation) or of a
+    constrained object (Track To, Child Of, Copy Location: no armature needed) to plain keys: one action per
+    clip, named as the clip, ready for the renderer, `inspect` and `export`.
+
+    `arm` is the armature or object the clips are on. `clips` are the names of its actions. A clip's range is
+    its own (a cyclic one bakes the closing frame too, then drops it); cyclic clips stay cyclic. `helpers` are
+    objects the constraints follow (foot targets, pole empties: `rig.legs(...).helpers`): in each clip a helper
+    plays its clip `<clip>.<helper name>` if it has one, else `rest.<helper name>`, else it stays where it is
+    when this is called. Afterwards every constraint is removed from the rig and the helpers and their clips are
+    deleted. The "sprite" settings of `iso.clip` carry over, and a baked clip remembers the frames it was keyed on."""
     if isinstance(clips, str):
         clips = [clips]
     helpers = list(helpers)
+    held = {h: _hold(h) for h in helpers}
     done = []
     for name in clips:
         src = bpy.data.actions.get(name)
         if src is None:
             raise ValueError(f"no clip named {name}; the file has: {', '.join(sorted(a.name for a in bpy.data.actions))}")
-        own = [bpy.data.actions.get(f"{name}.{h.name}") or bpy.data.actions[f"rest.{h.name}"] for h in helpers]
+        own = [bpy.data.actions.get(f"{name}.{h.name}") or bpy.data.actions.get(f"rest.{h.name}") for h in helpers]
         src.name = name + ".src"
         use(arm, src)
         for h, act in zip(helpers, own):
-            use(h, act)
+            _restore(h, held[h]) if act is None else use(h, act)
         bpy.context.view_layer.update()
         lo, hi = (int(round(v)) for v in src.frame_range)
         loop = src.use_cyclic
-        keys = keyed_frames(src, *own)
+        keys = keyed_frames(src, *[a for a in own if a])
         baked = bake([arm], lo, hi + (1 if loop else 0), name, prune_flat=True, keep=True, keys=keys)[0]
         baked.use_frame_range = True
         baked.frame_start, baked.frame_end, baked.use_cyclic = lo, hi, loop
@@ -263,9 +277,9 @@ def bake_clips(arm, clips, helpers=()):
                 baked[k] = v.to_dict() if hasattr(v, "to_dict") else v
         bpy.data.actions.remove(src)
         done.append(baked)
-    for pb in arm.pose.bones:
-        for c in list(pb.constraints):
-            pb.constraints.remove(c)
+    for owner in [arm] + [pb for pb in arm.pose.bones] if arm.pose else [arm]:
+        for c in list(owner.constraints):
+            owner.constraints.remove(c)
     for h in helpers:
         for act in [a for a in bpy.data.actions if a.name.endswith("." + h.name)]:
             bpy.data.actions.remove(act)
