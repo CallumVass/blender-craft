@@ -41,6 +41,7 @@ import craft.light
 import craft.load
 import craft.render
 import craft.scene
+from imgtext import fit_text, label, text_at, text_width
 
 T0 = time.time()
 warnings.filterwarnings("ignore", category=DeprecationWarning)  # use_nodes is deprecated in 5.x but still the way
@@ -125,105 +126,6 @@ def _resize_axis(img, n_out, axis):
 def resize(img, w, h):
     """Resample an HxWx3 float array to w x h (numpy only; matrix and einsum versions took seconds)."""
     return _resize_axis(_resize_axis(img, h, 0), w, 1)
-
-
-# 5x7 bitmap font for tile labels: rows joined by "|", "#" is ink
-_FONT_SRC = """
-A .###.|#...#|#...#|#####|#...#|#...#|#...#
-B ####.|#...#|#...#|####.|#...#|#...#|####.
-C .####|#....|#....|#....|#....|#....|.####
-D ####.|#...#|#...#|#...#|#...#|#...#|####.
-E #####|#....|#....|####.|#....|#....|#####
-F #####|#....|#....|####.|#....|#....|#....
-G .####|#....|#....|#..##|#...#|#...#|.####
-H #...#|#...#|#...#|#####|#...#|#...#|#...#
-I #####|..#..|..#..|..#..|..#..|..#..|#####
-J ....#|....#|....#|....#|....#|#...#|.###.
-K #...#|#..#.|#.#..|##...|#.#..|#..#.|#...#
-L #....|#....|#....|#....|#....|#....|#####
-M #...#|##.##|#.#.#|#.#.#|#...#|#...#|#...#
-N #...#|##..#|#.#.#|#..##|#...#|#...#|#...#
-O .###.|#...#|#...#|#...#|#...#|#...#|.###.
-P ####.|#...#|#...#|####.|#....|#....|#....
-Q .###.|#...#|#...#|#...#|#.#.#|#..#.|.##.#
-R ####.|#...#|#...#|####.|#.#..|#..#.|#...#
-S .####|#....|#....|.###.|....#|....#|####.
-T #####|..#..|..#..|..#..|..#..|..#..|..#..
-U #...#|#...#|#...#|#...#|#...#|#...#|.###.
-V #...#|#...#|#...#|#...#|#...#|.#.#.|..#..
-W #...#|#...#|#...#|#.#.#|#.#.#|##.##|#...#
-X #...#|#...#|.#.#.|..#..|.#.#.|#...#|#...#
-Y #...#|#...#|.#.#.|..#..|..#..|..#..|..#..
-Z #####|....#|...#.|..#..|.#...|#....|#####
-0 .###.|#...#|#..##|#.#.#|##..#|#...#|.###.
-1 ..#..|.##..|..#..|..#..|..#..|..#..|.###.
-2 .###.|#...#|....#|...#.|..#..|.#...|#####
-3 ####.|....#|....#|.###.|....#|....#|####.
-4 ...#.|..##.|.#.#.|#..#.|#####|...#.|...#.
-5 #####|#....|####.|....#|....#|#...#|.###.
-6 .###.|#....|#....|####.|#...#|#...#|.###.
-7 #####|....#|...#.|..#..|.#...|.#...|.#...
-8 .###.|#...#|#...#|.###.|#...#|#...#|.###.
-9 .###.|#...#|#...#|.####|....#|....#|.###.
-- .....|.....|.....|#####|.....|.....|.....
-_ .....|.....|.....|.....|.....|.....|#####
-. .....|.....|.....|.....|.....|..#..|..#..
-: .....|..#..|..#..|.....|..#..|..#..|.....
-/ ....#|....#|...#.|..#..|.#...|#....|#....
-[ .###.|.#...|.#...|.#...|.#...|.#...|.###.
-] .###.|...#.|...#.|...#.|...#.|...#.|.###.
-( ..#..|.#...|#....|#....|#....|.#...|..#..
-) ..#..|...#.|....#|....#|....#|...#.|..#..
-, .....|.....|.....|.....|..#..|..#..|.#...
-+ .....|..#..|..#..|#####|..#..|..#..|.....
-> #....|.#...|..#..|...#.|..#..|.#...|#....
-< ....#|...#.|..#..|.#...|..#..|...#.|....#
-= .....|.....|#####|.....|#####|.....|.....
-"""
-FONT = {line[0]: np.array([[c == "#" for c in row] for row in line[2:].split("|")])
-        for line in _FONT_SRC.strip().splitlines()}
-
-
-def label(img, text, scale=2):
-    """Stamp text (white on a dark strip) at the top-left of img, in place."""
-    text = text.upper()
-    pad = 3 * scale
-    w = len(text) * 6 * scale + pad * 2 - scale
-    h = 7 * scale + pad * 2
-    img[:h, :w] = img[:h, :w] * 0.25
-    for i, ch in enumerate(text):
-        g = FONT.get(ch)
-        if g is None:
-            continue
-        glyph = np.kron(g, np.ones((scale, scale), bool))
-        x0, y0 = pad + i * 6 * scale, pad
-        region = img[y0:y0 + glyph.shape[0], x0:x0 + glyph.shape[1]]
-        region[glyph] = 1.0
-
-
-def text_at(img, text, x, y, scale=2, color=(1.0, 1.0, 1.0)):
-    """Draw text (uppercased) with its top-left at (x, y), clipped to img, in place."""
-    h, w = img.shape[:2]
-    for i, ch in enumerate(text.upper()):
-        g = FONT.get(ch)
-        if g is None:
-            continue
-        glyph = np.kron(g, np.ones((scale, scale), bool))
-        x0, y0 = int(x) + i * 6 * scale, int(y)
-        gh, gw = glyph.shape
-        if x0 < 0 or y0 < 0 or x0 + gw > w or y0 + gh > h:
-            continue
-        img[y0:y0 + gh, x0:x0 + gw][glyph] = color
-
-
-def text_width(text, scale=2):
-    return len(text) * 6 * scale - scale
-
-
-def fit_text(text, max_px, scale=2):
-    """Shorten from the left with '..' so the text fits in max_px."""
-    room = max(3, (max_px + scale) // (6 * scale))
-    return text if len(text) <= room else ".." + text[-(room - 2):]
 
 
 # ---------------------------------------------------------------- drawing on images (numpy, anti-aliased)
