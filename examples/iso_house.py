@@ -5,10 +5,17 @@ centred on the origin, its -Y front is the lower-left face on screen and its +X 
 the door and the interesting faces go there. Chunky on purpose: timbers about twice their real thickness, a
 steep roof whose shingle rows each cast a line, big team-coloured cloth on the faces the camera sees.
 
+Hand-made, not machined: the footing is individual `mesh.stone`s of different sizes, every timber a `mesh.plank`
+(a bow, uneven ends, a chipped corner), walls, posts, chimney and panels `mesh.handmade` (a lean and a wobble, each
+part its own seed), the roof sags in the middle (`mesh.bend` on the ridge and on every row, so the eaves dip too),
+shingle rows are uneven and jittered, the barrel is a `mesh.lathe` with a bulge. Edges are beveled unevenly
+(`finish(uneven=...)`). Order for every part: build, handmade, then turn it, then finish.
+
     blender-craft sprites examples/iso_house.py        # --facings 1 is implied by iso.mark below
 """
 
 import math
+import random
 
 import bmesh
 import bpy
@@ -41,16 +48,21 @@ hoop = mat.pbr("Hoop", "#2d2d32", rough=0.5, metal=1.0)
 team = mat.pbr("Team", "#e6e6e6", rough=0.8)  # light grey: the game multiplies it by the team colour
 
 
-def box(name, size, at, m, bevel=0.02):
-    return mesh.finish(mesh.box(name, size, at=at, base=False, mat=m), bevel=bevel)
+_seed = iter(range(1, 10_000))
 
 
-def beam(a, b, thick, m):
-    """A square timber from point a to point b."""
-    a, b = Vector(a), Vector(b)
-    obj = mesh.box("Beam", (thick, thick, (b - a).length), at=(a + b) / 2, base=False, mat=m)
-    obj.rotation_euler = (b - a).to_track_quat("Z", "Y").to_euler()
-    return mesh.finish(obj, bevel=0.012)
+def box(name, size, at, m, bevel=0.02, hand=0.0):
+    """A finished box; `hand` > 0 makes it hand-made first (its own seed from a running count)."""
+    obj = mesh.box(name, size, at=at, base=False, mat=m)
+    if hand:
+        mesh.handmade(obj, hand, next(_seed))
+    return mesh.finish(obj, bevel=bevel, uneven=0.4, seed=next(_seed))
+
+
+def beam(a, b, thick, m, normal=(0, -1, 0)):
+    """A timber from point a to point b: a plank, so it bows a little, ends off square, one corner chipped."""
+    obj = mesh.plank("Beam", a, b, thick, thick * 0.9, seed=next(_seed), mat=m, normal=normal)
+    return mesh.finish(obj, bevel=0.012, uneven=0.5, seed=next(_seed))
 
 
 def at_face(face, u, z, out=0.0):
@@ -58,38 +70,64 @@ def at_face(face, u, z, out=0.0):
     return (u, -HW - out, z) if face == "front" else (HW + out, u, z)
 
 
-def panel(face, u0, u1, z0, z1, depth, out, m, bevel=0.01):
+def panel(face, u0, u1, z0, z1, depth, out, m, bevel=0.01, hand=0.4):
     """A flat box on a wall face between u0..u1 and z0..z1, `depth` thick, its back `out` from the wall."""
     c = at_face(face, (u0 + u1) / 2, (z0 + z1) / 2, out + depth / 2)
     size = (u1 - u0, depth, z1 - z0) if face == "front" else (depth, u1 - u0, z1 - z0)
-    return box("Panel", size, c, m, bevel)
+    return box("Panel", size, c, m, bevel, hand)
 
 
-# ---- body: stone footing, plaster walls, corner posts
-box("Footing", (2 * HW + 0.16, 2 * HW + 0.16, BASE), (0, 0, BASE / 2), stone, 0.04)
-box("Walls", (2 * HW, 2 * HW, WALL), (0, 0, BASE + WALL / 2), plaster, 0.03)
+def along_wall(face):
+    """The way a board on this wall face points: out of the wall."""
+    return (0, -1, 0) if face == "front" else (1, 0, 0)
+
+
+# ---- body: a footing of single stones, plaster walls with a lean, corner posts
+rnd = random.Random(7)
+FOOT = HW + 0.08  # the footing's outer face
+ST_D = 0.22  # stone depth
+box("FootingCore", (2 * FOOT - 0.2, 2 * FOOT - 0.2, BASE), (0, 0, BASE / 2), stone, 0.02)
+for course, z0 in enumerate((0.0, 0.225)):
+    for side in range(4):  # front, +X, back, -X; each side's stones run end to end, laid with uneven joints
+        span = 2 * FOOT - (0 if side % 2 == 0 else 2 * ST_D)
+        x = -span / 2
+        while x < span / 2 - 0.05:
+            n = rnd.uniform(0.34, 0.62)
+            n = min(n, span / 2 - x)
+            if span / 2 - x - n < 0.2:
+                n = span / 2 - x
+            h = rnd.uniform(0.215, 0.245)
+            u, v = x + n / 2, FOOT - ST_D / 2 + rnd.uniform(-0.01, 0.015)
+            px, py = [(u, -v), (v, u), (-u, v), (-v, -u)][side]
+            st = mesh.stone("FootStone", (n + 0.01, ST_D, h), at=(px, py, z0), seed=next(_seed), mat=stone)
+            st.rotation_euler = (0, 0, math.radians(90 * side))
+            x += n
+box("Walls", (2 * HW, 2 * HW, WALL), (0, 0, BASE + WALL / 2), plaster, 0.03, hand=0.6)
 for sx in (-1, 1):
     for sy in (-1, 1):
-        box("Post", (0.19, 0.19, WALL + 0.06), (sx * HW, sy * HW, BASE + WALL / 2 + 0.03), timber, 0.02)
+        post = mesh.plank("Post", (sx * HW, sy * HW, BASE - 0.03), (sx * HW, sy * HW, BASE + WALL + 0.06), 0.19, 0.19,
+                          seed=next(_seed), mat=timber)
+        mesh.finish(post, bevel=0.02, uneven=0.5, seed=next(_seed))
 
 # ---- timber frame on the two faces the camera sees
 T = 0.13
 for face, lo, hi in (("front", -HW, HW), ("side", -HW, HW)):
+    n = along_wall(face)
     for z in (EAVE - 0.07, BASE + 0.05, BASE + 0.9):  # top plate, sill, mid rail
-        beam(at_face(face, lo, z, 0.04), at_face(face, hi, z, 0.04), T, timber)
-    for u in (0.0,) if face == "front" else (0.0,):
-        beam(at_face(face, u, BASE, 0.04), at_face(face, u, EAVE, 0.04), T, timber)
-beam(at_face("side", -HW, BASE + 0.05, 0.04), at_face("side", -HW * 0.0 - 0.1, BASE + 0.9, 0.04), 0.1, timber)  # braces
-beam(at_face("side", HW, BASE + 0.05, 0.04), at_face("side", 0.1, BASE + 0.9, 0.04), 0.1, timber)
-beam(at_face("side", -HW, EAVE - 0.07, 0.04), at_face("side", -0.1, BASE + 0.9, 0.04), 0.1, timber)
-beam(at_face("side", HW, EAVE - 0.07, 0.04), at_face("side", 0.1, BASE + 0.9, 0.04), 0.1, timber)
+        beam(at_face(face, lo, z, 0.04), at_face(face, hi, z, 0.04), T, timber, n)
+    beam(at_face(face, 0.0, BASE, 0.04), at_face(face, 0.0, EAVE, 0.04), T, timber, n)
+side_n = along_wall("side")
+beam(at_face("side", -HW, BASE + 0.05, 0.04), at_face("side", -HW * 0.0 - 0.1, BASE + 0.9, 0.04), 0.1, timber, side_n)  # braces
+beam(at_face("side", HW, BASE + 0.05, 0.04), at_face("side", 0.1, BASE + 0.9, 0.04), 0.1, timber, side_n)
+beam(at_face("side", -HW, EAVE - 0.07, 0.04), at_face("side", -0.1, BASE + 0.9, 0.04), 0.1, timber, side_n)
+beam(at_face("side", HW, EAVE - 0.07, 0.04), at_face("side", 0.1, BASE + 0.9, 0.04), 0.1, timber, side_n)
 
 # door and steps on the front, the banner beside it
 panel("front", -0.95, -0.15, BASE, BASE + 1.45, 0.07, 0.0, timber, 0.015)
 panel("front", -0.85, -0.25, BASE, BASE + 1.35, 0.05, 0.07, door_wood, 0.015)
 beam((-0.58, -HW - 0.1, BASE + 0.1), (-0.58, -HW - 0.1, BASE + 1.3), 0.05, timber)
-box("Step", (1.2, 0.34, 0.16), (-0.55, -HW - 0.2, 0.08), stone, 0.03)
-box("Step", (1.0, 0.24, 0.32), (-0.55, -HW - 0.12, 0.16), stone, 0.03)
+mesh.stone("Step", (1.2, 0.34, 0.16), at=(-0.55, -HW - 0.2, 0), seed=next(_seed), mat=stone)
+mesh.stone("Step", (1.0, 0.24, 0.32), at=(-0.55, -HW - 0.12, 0), seed=next(_seed), mat=stone)
 beam((0.3, -HW - 0.14, EAVE - 0.17), (1.2, -HW - 0.14, EAVE - 0.17), 0.06, timber)  # the banner's bar
 panel("front", 0.4, 1.05, BASE + 0.55, EAVE - 0.2, 0.04, 0.06, team, 0.006)
 panel("front", 0.4, 1.05, BASE + 0.46, BASE + 0.55, 0.04, 0.06, team, 0.006)
@@ -116,15 +154,35 @@ def normal(s):
 LENGTH = R / math.cos(SLOPE)
 ROWS = 8
 RIDGE_LEN = 2 * HW + 0.55
+SAG = 0.06  # the ridge dips this much in the middle (m); the rows follow it, so the eaves dip too
+SAG_RIDGE = -math.degrees(8 * SAG / RIDGE_LEN)  # a bend lifts the ends of a part: negative degrees sag its middle
+SAG_ROW = SAG_RIDGE / math.cos(SLOPE)  # a row bends along its own normal, which is only partly vertical
+
+
+def sag(obj, degrees):
+    """Bend `obj` about its middle along the ridge (Y) while it is still straight and unfinished."""
+    return mesh.bend(obj, degrees, "Y")
+
+
 for s in (-1, 1):
-    under = box("RoofDeck", (LENGTH, RIDGE_LEN, 0.1), roof_point(s, LENGTH / 2) - normal(s) * 0.03, timber, 0.01)
-    under.rotation_euler = (0, s * SLOPE, 0)
-    for i in range(ROWS):
+    deck = mesh.box("RoofDeck", (LENGTH - 0.1, RIDGE_LEN, 0.1), at=roof_point(s, LENGTH / 2 + 0.05) - normal(s) * 0.03 - Vector((0, 0, SAG)),
+                    base=False, mat=slate_b)
+    sag(mesh.handmade(deck, 1.0, next(_seed)), SAG_ROW)
+    deck.rotation_euler = (0, s * SLOPE, 0)
+    mesh.finish(deck, bevel=0.01)
+    for i in range(ROWS):  # each row its own length, overhang, wobble and bow, as uneven as hand-laid
         lo, hi = LENGTH * i / ROWS - (0.04 if i else 0.0), LENGTH * (i + 1) / ROWS + 0.07
-        row = box("Shingles", ((hi - lo), RIDGE_LEN, 0.06), roof_point(s, (lo + hi) / 2) + normal(s) * (0.045 + 0.012 * i),
-                  slate_a if i % 2 else slate_b, 0.012)
-        row.rotation_euler = (0, s * SLOPE, 0)
-cap = box("Ridge", (0.2, RIDGE_LEN + 0.04, 0.12), (0, 0, RIDGE + 0.03), timber, 0.02)
+        ends = RIDGE_LEN - rnd.uniform(0.0, 0.08)
+        row = mesh.box("Shingles", ((hi - lo) * rnd.uniform(0.97, 1.05), ends, 0.06), base=False,
+                       mat=slate_a if i % 2 else slate_b)
+        sag(mesh.handmade(row, 1.3, next(_seed)), SAG_ROW)
+        row.location = (roof_point(s, (lo + hi) / 2) + normal(s) * (0.045 + 0.012 * i)
+                        + Vector((0, rnd.uniform(-0.04, 0.04), -SAG)))
+        row.rotation_euler = (0, s * SLOPE, math.radians(rnd.uniform(-0.8, 0.8)))
+        mesh.finish(row, bevel=0.012, uneven=0.5, seed=next(_seed))
+cap = mesh.box("Ridge", (0.2, RIDGE_LEN + 0.04, 0.12), at=(0, 0, RIDGE + 0.03 - SAG), base=False, mat=timber)
+sag(mesh.handmade(cap, 0.8, next(_seed)), SAG_RIDGE)
+mesh.finish(cap, bevel=0.02, uneven=0.5, seed=next(_seed))
 
 # gable ends: plaster up to the roof, with a few timbers
 for sy in (-1, 1):
@@ -140,14 +198,29 @@ for sy in (-1, 1):
         panel("front", -0.2, 0.2, EAVE + 0.28, EAVE + 0.62, 0.06, 0.0, timber, 0.01)
         panel("front", -0.14, 0.14, EAVE + 0.33, EAVE + 0.57, 0.05, 0.06, glass, 0.008)
 
-# chimney through the roof, and a pennant on a pole at the front of the ridge
-chim = box("Chimney", (0.5, 0.5, 1.9), (-0.25, 0.55, RIDGE - 0.35), stone, 0.04)
-box("ChimneyCap", (0.62, 0.62, 0.1), (-0.25, 0.55, RIDGE + 0.62), stone, 0.02)
+# chimney through the roof (a lean), and a pennant on a pole at the front of the ridge
+box("Chimney", (0.5, 0.5, 1.9), (-0.25, 0.55, RIDGE - 0.35 - SAG * 0.4), stone, 0.04, hand=1.2)
+box("ChimneyCap", (0.62, 0.62, 0.1), (-0.25, 0.55, RIDGE + 0.62 - SAG * 0.4), stone, 0.02, hand=1.0)
 pole = mesh.cylinder("Pole", radius=0.035, depth=1.15, verts=10, at=(0, -HW - 0.2, RIDGE), mat=timber)
+pole.rotation_euler = (math.radians(-3), math.radians(2), 0)  # not quite upright
 flag = mesh.extrude("Pennant", [(0, 0), (-0.95, 0.12), (0, 0.3)], 0.03, at=(0, -HW - 0.2, RIDGE + 0.8), mat=team, axis="Y")
 
-# a barrel by the door, close to the wall: props that stray far outside the footprint sit on the next tile
-barrel = mesh.cylinder("Barrel", radius=0.25, depth=0.66, verts=20, at=(1.0, -HW - 0.22, 0), mat=wood)
-mesh.finish(barrel, bevel=0.04)
-for z in (0.16, 0.5):
-    mesh.cylinder("Hoop", radius=0.265, depth=0.05, verts=20, at=(1.0, -HW - 0.22, z), mat=hoop)
+# a barrel by the door, close to the wall: props that stray far outside the footprint sit on the next tile.
+# A lathe profile gives the bulge; handmade the lean.
+BARREL = [(0, 0), (0.2, 0), (0.235, 0.09), (0.26, 0.33), (0.235, 0.57), (0.2, 0.66), (0, 0.66)]
+
+
+def barrel_r(z):
+    for (r0, z0), (r1, z1) in zip(BARREL, BARREL[1:]):
+        if z0 <= z <= z1 and z1 > z0:
+            return r0 + (r1 - r0) * (z - z0) / (z1 - z0)
+    return 0.2
+
+
+BX, BY = 1.0, -HW - 0.22
+barrel = mesh.lathe("Barrel", BARREL, segments=24, at=(BX, BY, 0), mat=wood)
+mesh.handmade(barrel, 0.5, next(_seed))
+mesh.finish(barrel, bevel=0.012, segments=2)
+for z in (0.15, 0.51):
+    ring = mesh.torus("Hoop", major=barrel_r(z) + 0.006, minor=0.02, segments=24, sides=8, at=(BX, BY, z), mat=hoop)
+    ring.data.shade_smooth()

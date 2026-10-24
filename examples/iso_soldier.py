@@ -6,6 +6,13 @@ darker trousers, tan pack and gaiters, near-black boots. Team colour sits on the
 camera from above: the beret and both armbands (a material named exactly `Team`, light grey because the game
 multiplies it by the team colour: game.png shows it in three).
 
+Built to look hand-made, not machined (the paint stage can only repaint the shapes it is given): the jacket, limbs,
+boots, head and pack are `mesh.loft`s through a few cross-sections (chest wider than the waist, a hem that
+flares, a calf and thigh that bulge, a boot with a heel and a toe that turns up), limb ends overlap their
+neighbours so no bubble joint shows, and `mesh.handmade` takes what is left (pelvis, belt, pouches, hands, beret,
+rifle wood) off the straight at small amounts, each part with its own seed. The beret is lumpy and slouched
+(`mesh.bend`), the pack bulges at the bottom and sags at the sides.
+
 Shows: rig.biped with extra bones (a rifle bone under the chest, IK targets for both hands on the rifle, elbow
 poles, a muzzle flash), rig.legs walking in place on IK foot targets at one steady speed (the stride is what
 `blender-craft sprites` prints as the game speed), and anim.bake_clips turning it all into plain keys, so each
@@ -76,19 +83,6 @@ def bone_ends(name):
     return arm.matrix_world @ b.head_local, arm.matrix_world @ b.tail_local
 
 
-def capsule(name, a, b, r0, r1, m):
-    """A tapered capsule from point a to point b."""
-    length = (b - a).length
-    prof = [(0.0, 0.0)] + [(r0 * math.sin(i / 6 * math.pi / 2), r0 * (1 - math.cos(i / 6 * math.pi / 2))) for i in range(1, 7)]
-    prof += [(r1 * math.cos(i / 6 * math.pi / 2), length - r1 + r1 * math.sin(i / 6 * math.pi / 2)) for i in range(1, 7)]
-    prof.append((0.0, length))
-    part = mesh.lathe(name, [(r, z) for r, z in prof if z >= 0], segments=16, mat=m)
-    part.data.shade_smooth()
-    part.location = a
-    part.rotation_euler = (b - a).to_track_quat("Z", "Y").to_euler()
-    return part
-
-
 def along(obj, a, b):
     """Stand an object built along its own Z (a box or cylinder) on the line a -> b, centred on it."""
     obj.location = (Vector(a) + Vector(b)) / 2
@@ -101,87 +95,112 @@ def chunky(obj, bone, bevel=0.03):
     return rig.attach(obj, arm, bone)
 
 
-# ---- body
-def at(name, size, pos, m, bone, bevel=0.03):
-    return chunky(mesh.box(name, size, at=pos, base=False, mat=m), bone, bevel)
+def lofted(obj, bone, hand=0.0, seed=0):
+    """A lofted part on `bone`: handmade at `hand` (lumps and a lean on top of its shape), then attached."""
+    if hand:
+        mesh.handmade(obj, hand, seed)
+    obj.data.shade_smooth()
+    return rig.attach(obj, arm, bone)
 
 
-at("Jacket", (0.42, 0.26, 0.46), (0, 0, 1.24), jacket, "chest", 0.07)
-at("Pelvis", (0.36, 0.24, 0.30), (0, 0, 0.88), trousers, "hips", 0.06)
-at("Belt", (0.385, 0.27, 0.06), (0, 0, 1.03), leather, "hips", 0.015)
-for x in (-0.11, 0.11):
-    at("Pouch", (0.1, 0.07, 0.12), (x, -0.15, 0.97), leather, "hips", 0.02)
-at("Pack", (0.34, 0.16, 0.36), (0, 0.21, 1.22), canvas, "chest", 0.04)
-bedroll = mesh.cylinder("Bedroll", radius=0.075, depth=0.4, verts=16, base=False, mat=jacket)
-bedroll.rotation_euler = (0, math.pi / 2, 0)
-bedroll.location = (0, 0.22, 1.46)
-chunky(bedroll, "chest", 0.015)
-neck = mesh.cylinder("Neck", radius=0.06, depth=0.1, verts=12, at=(0, 0, 1.46), base=False, mat=skin)
-rig.attach(neck, arm, "neck")
+def limb(name, bone, sections, m, t=(0.0, 1.0), overlap=0.04, hand=0.3, seed=0):
+    """A lofted limb along `bone`, from `t[0]` to `t[1]` of it; both ends reach `overlap` metres past, into the
+    neighbouring part, so no bubble joint shows. `sections` run over the whole lofted length."""
+    a, b = bone_ends(bone)
+    d = (b - a).normalized()
+    obj = mesh.loft(name, a + (b - a) * t[0] - d * overlap, a + (b - a) * t[1] + d * overlap, sections, segments=16, mat=m)
+    return lofted(obj, bone, hand, seed)
+
+
+# ---- body: a lofted jacket (sloped shoulders, chest wider than the waist, a hem that flares) over a lofted pelvis
+def at(name, size, pos, m, bone, bevel=0.03, hand=0.0, seed=0):
+    obj = mesh.box(name, size, at=pos, base=False, mat=m)
+    if hand:
+        mesh.handmade(obj, hand, seed)
+    return chunky(obj, bone, bevel)
+
+
+lofted(mesh.loft("Jacket", (0.0, 0.0, 0.97), (0.0, 0.0, 1.53),
+                 [(0, 0.48, 0.31, 0.5), (0.2, 0.40, 0.26, 0.6), (0.62, 0.47, 0.29, 0.7), (0.86, 0.43, 0.26, 0.8),
+                  (1, 0.33, 0.22, 0.9)], mat=jacket), "chest", 0.6, 1)
+lofted(mesh.loft("Pelvis", (0.0, 0.0, 0.70), (0.0, 0.0, 1.06),
+                 [(0, 0.33, 0.23, 0.6), (0.5, 0.375, 0.25, 0.6), (1, 0.38, 0.26, 0.5)], mat=trousers), "hips", 0.3, 2)
+at("Belt", (0.385, 0.27, 0.06), (0, 0, 1.03), leather, "hips", 0.015, hand=0.35, seed=3)
+for i, x in enumerate((-0.11, 0.11)):
+    at("Pouch", (0.1, 0.07, 0.12), (x, -0.15, 0.97), leather, "hips", 0.02, hand=0.5, seed=4 + i)
+# a pack that sags: fuller at the bottom, a lean off the back, the sides drooping (bend about X)
+pack = mesh.loft("Pack", (0.0, 0.2, 1.04), (0.0, 0.25, 1.43),
+                 [(0, 0.35, 0.18, 0.4), (0.4, 0.37, 0.2, 0.5), (0.85, 0.32, 0.17, 0.5), (1, 0.28, 0.15, 0.6)], mat=canvas)
+mesh.bend(pack, 26, "X")
+lofted(pack, "chest", 0.4, 5)
+bedroll = mesh.loft("Bedroll", (-0.21, 0.23, 1.47), (0.21, 0.23, 1.47),
+                    [(0, 0.15, 0.14, 1), (0.5, 0.17, 0.16, 1), (1, 0.14, 0.14, 1)], mat=jacket, segments=14)
+lofted(bedroll, "chest", 0.35, 6)
+lofted(mesh.loft("Neck", (0, 0, 1.43), (0, 0, 1.56), [(0, 0.13, 0.12, 1), (1, 0.12, 0.115, 1)], segments=12, mat=skin),
+       "neck")
 
 HEAD = Vector((0, 0, 1.6))
-head = mesh.sphere("Head", radius=0.17, at=HEAD, mat=skin)
-head.scale = (0.95, 1.0, 1.05)
-mesh.apply_scale(head)
-head.data.shade_smooth()
-rig.attach(head, arm, "head")
-back = mesh.sphere("Hair", radius=0.172, at=HEAD + Vector((0, 0.085, -0.005)), mat=hair)
-back.scale = (0.97, 1.0, 1.05)
-mesh.apply_scale(back)
-back.data.shade_smooth()
-rig.attach(back, arm, "head")
+lofted(mesh.loft("Head", (0, 0, 1.42), (0, 0, 1.78),
+                 [(0, 0.25, 0.27, 1), (0.3, 0.325, 0.335, 1), (0.75, 0.335, 0.345, 1), (1, 0.29, 0.31, 1)], mat=skin),
+       "head", 0.6, 7)
+lofted(mesh.loft("Hair", (0, 0.07, 1.44), (0, 0.08, 1.76),
+                 [(0, 0.26, 0.25, 1), (0.5, 0.345, 0.3, 1), (1, 0.29, 0.25, 1)], mat=hair), "head", 0.4, 8)
 for x in (-0.062, 0.062):
-    eye = mesh.sphere("Eye", radius=0.03, segments=10, rings=6, at=HEAD + Vector((x, -0.155, 0.01)), mat=eyes)
+    eye = mesh.sphere("Eye", radius=0.03, segments=10, rings=6, at=HEAD + Vector((x, -0.162, 0.01)), mat=eyes)
     rig.attach(eye, arm, "head")
-beret = mesh.sphere("Beret", radius=0.2, at=HEAD + Vector((0.02, 0.01, 0.15)), mat=team)
-beret.scale = (1.0, 1.0, 0.36)
-beret.rotation_euler = (math.radians(6), math.radians(-9), 0)
-mesh.apply_scale(beret)
+# a lumpy, slouched beret: a flat blob with lumps, sides drooping (bend about X), set on at a tilt
+beret = mesh.blob("Beret", size=(0.43, 0.41, 0.15), base=False, detail=5, mat=team)
+mesh.handmade(beret, 1.8, 9)
+mesh.bend(beret, 34, "X")
+beret.location = HEAD + Vector((0.02, 0.01, 0.15))
+beret.rotation_euler = (math.radians(9), math.radians(-14), math.radians(10))
 beret.data.shade_smooth()
 rig.attach(beret, arm, "head")
 
-# ---- limbs
-LIMBS = {  # bone: (radius at head, radius at tail, material)
-    "upper_arm": (0.068, 0.058, jacket), "forearm": (0.058, 0.05, jacket),
-    "thigh": (0.1, 0.078, trousers), "shin": (0.078, 0.066, trousers),
+# ---- limbs: lofted, so a thigh and a calf bulge and an arm tapers; each end overlaps its neighbour
+SLEEVE = {  # bone: sections over the lofted length, material, overlap
+    "upper_arm": ([(0, 0.15, 0.15, 1), (0.3, 0.15, 0.145, 1), (0.7, 0.125, 0.125, 1), (1, 0.115, 0.115, 1)], jacket, 0.05),
+    "forearm": ([(0, 0.115, 0.115, 1), (0.25, 0.12, 0.115, 1), (0.75, 0.1, 0.1, 1), (1, 0.095, 0.095, 1)], jacket, 0.04),
+    "thigh": ([(0, 0.215, 0.215, 0.8), (0.35, 0.195, 0.2, 0.9), (1, 0.14, 0.14, 1)], trousers, 0.05),
+    "shin": ([(0, 0.135, 0.135, 1), (0.3, 0.155, 0.145, 1), (0.7, 0.12, 0.125, 1), (1, 0.115, 0.12, 0.9)], trousers, 0.03),
 }
-for side in "LR":
-    for base, (r0, r1, m) in LIMBS.items():
-        name = f"{base}.{side}"
-        a, b = bone_ends(name)
-        d = (b - a).normalized() * 0.012
-        rig.attach(capsule(name.replace(".", "_"), a + d, b - d, r0, r1, m), arm, name)
-    sh = mesh.sphere(f"Shoulder.{side}", radius=0.075, segments=16, rings=8, at=bone_ends(f"upper_arm.{side}")[0], mat=jacket)
-    sh.data.shade_smooth()
-    rig.attach(sh, arm, f"upper_arm.{side}")
+for k, side in enumerate("LR"):
+    for j, (base, (sections, m, over)) in enumerate(SLEEVE.items()):
+        limb(f"{base}_{side}", f"{base}.{side}", sections, m, overlap=over, hand=0.5, seed=20 + 10 * k + j)
     a, b = bone_ends(f"upper_arm.{side}")  # the armband: team colour on a big, high, round part
-    band = mesh.cylinder(f"Armband.{side}", radius=0.082, depth=0.13, verts=20, base=False, mat=team)
-    along(band, a + (b - a) * 0.28, a + (b - a) * 0.58)
-    band.data.shade_smooth()
-    rig.attach(band, arm, f"upper_arm.{side}")
-    a, b = bone_ends(f"hand.{side}")
-    hand = mesh.sphere(f"Hand.{side}", radius=0.075, segments=14, rings=8, at=a + (b - a) * 0.3, mat=skin)
-    hand.data.shade_smooth()
-    rig.attach(hand, arm, f"hand.{side}")
-    a, b = bone_ends(f"shin.{side}")  # tan gaiter: a light band between dark trousers and dark boot
-    gaiter = mesh.cylinder(f"Gaiter.{side}", radius=0.082, depth=0.2, verts=20, base=False, mat=canvas)
-    along(gaiter, a + (b - a) * 0.62, a + (b - a) * 0.97)
-    gaiter.data.shade_smooth()
-    rig.attach(gaiter, arm, f"shin.{side}")
+    band = mesh.loft(f"Armband.{side}", a + (b - a) * 0.22, a + (b - a) * 0.6,
+                     [(0, 0.17, 0.165, 1), (0.5, 0.18, 0.175, 1), (1, 0.165, 0.16, 1)], segments=16, mat=team)
+    lofted(band, f"upper_arm.{side}", 0.3, 40 + k)
+    a, b = bone_ends(f"hand.{side}")  # a chunky mitten
+    hand = mesh.blob(f"Hand.{side}", size=(0.16, 0.15, 0.17), at=a + (b - a) * 0.3, base=False, detail=4, mat=skin)
+    lofted(hand, f"hand.{side}", 0.6, 50 + k)
+    a, b = bone_ends(f"shin.{side}")  # tan gaiter: a light band between dark trousers and dark boot, flaring at the top
+    gaiter = mesh.loft(f"Gaiter.{side}", a + (b - a) * 0.58, a + (b - a) * 1.0,
+                       [(0, 0.17, 0.17, 1), (0.5, 0.155, 0.155, 1), (1, 0.15, 0.16, 1)], segments=16, mat=canvas)
+    lofted(gaiter, f"shin.{side}", 0.3, 60 + k)
+    # the boot: a lofted shoe from heel to toe with its toe rising, on a separate heel block; the sole's lowest
+    # points are the heel and the ball of the foot
     x = bones[f"foot.{side}"].head_local.x
-    boot = mesh.box(f"Boot.{side}", (0.15, 0.27, 0.14), at=(x, -0.085, 0.0), base=True, mat=boots)
-    chunky(boot, f"foot.{side}", 0.04)
+    boot = mesh.loft(f"Boot.{side}", (x, 0.065, 0.085), (x, -0.225, 0.092),
+                     [(0, 0.135, 0.15, 0.5), (0.3, 0.15, 0.15, 0.6), (0.65, 0.16, 0.125, 0.6), (1, 0.135, 0.09, 0.7)],
+                     segments=16, mat=boots, side=(1, 0, 0))
+    lofted(boot, f"foot.{side}", 0.35, 70 + k)
+    heel = mesh.box(f"Heel.{side}", (0.12, 0.085, 0.05), at=(x, 0.02, 0.0), base=True, mat=leather)
+    mesh.handmade(heel, 0.4, 80 + k)
+    chunky(heel, f"foot.{side}", 0.012)
 
 # ---- the rifle, along its own line from the butt: wood stock and handguard, steel receiver and barrel
-def part(name, t0, t1, size, m, bevel=0.012):
+def part(name, t0, t1, size, m, bevel=0.012, hand=0.0):
     obj = mesh.box(name, (*size, t1 - t0), base=False, mat=m)
+    if hand:
+        mesh.handmade(obj, hand, int(t0 * 100))
     along(obj, on_rifle(t0), on_rifle(t1))
     return chunky(obj, "rifle", bevel)
 
 
-part("Stock", 0.0, 0.58, (0.08, 0.16), wood, 0.025)
+part("Stock", 0.0, 0.58, (0.08, 0.16), wood, 0.025, hand=0.4)
 part("Receiver", 0.40, 0.66, (0.09, 0.10), steel, 0.015)
-part("Handguard", 0.66, 1.08, (0.08, 0.09), wood, 0.02)
+part("Handguard", 0.66, 1.08, (0.08, 0.09), wood, 0.02, hand=0.3)
 barrel = mesh.cylinder("Barrel", radius=0.034, depth=0.82, verts=12, base=False, mat=steel)
 chunky(along(barrel, on_rifle(0.6), on_rifle(RIFLE)), "rifle", 0.004)
 bolt = mesh.cylinder("Bolt", radius=0.022, depth=0.16, verts=8, base=False, mat=steel)
