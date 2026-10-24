@@ -79,6 +79,8 @@ CLIP_DEFAULTS = [("idle", 4, 4), ("walk", 8, 10), ("run", 8, 12), ("attack", 6, 
                  ("fire", 6, 10), ("death", 6, 8), ("die", 6, 8), ("hit", 4, 10)]
 errors, warns, notes = [], [], []
 TEAM_PARTS = []
+SUB = [""]  # the folder under --to a narrowed run writes to
+UNIT = [False]  # the model is a unit: a single facing still faces the viewer (a quick run), a prop's stays on the grid
 
 
 def say(*a):
@@ -172,22 +174,22 @@ def keyed_frames(act, lo, hi):
 
 
 def plan_clips(kind, prof):
-    """[{name, action, frames, fps, loop, moves, keys, where}] from the actions (or one still clip). Each setting
-    comes from the command line, else the script's iso.clip, else the profile's `clips`, else the defaults."""
+    """([{name, action, frames, fps, loop, moves, keys, where}], [the same for the clips left out]) from the
+    actions (or one still clip). Each setting comes from the command line, else the script's iso.clip, else the
+    profile's `clips`, else the defaults. `--clips` picks and orders the first list; the second is what a
+    narrowed run still measures, so its cell and ground point match the full sheet's."""
     sc = bpy.context.scene
     acts = [a for a in bpy.data.actions if anim_util.fcurves_of(a) and (a.users or a.use_fake_user)]
     want = spec.get("clips")
+    by_name = {a.name: a for a in acts}
     if want:
-        by_name = {a.name: a for a in acts}
         missing = [n for n in want if n not in by_name]
         if missing:
             raise SystemExit(f"no action named {', '.join(missing)}; the script has: {', '.join(sorted(by_name)) or 'none'}")
-        acts = [by_name[n] for n in want]
-    else:
-        acts.sort(key=lambda a: a.name)
+    acts.sort(key=lambda a: a.name)
     if kind == "tile" or not acts:
         return [{"name": "idle", "action": None, "frames": [float(sc.frame_current)], "fps": 1, "loop": True,
-                 "moves": False, "keys": [], "where": {}}]
+                 "moves": False, "keys": [], "where": {}}], []
     frames_s, every_s, fps_s = (parse_map(spec.get(k), keys_ok) for k in ("frames", "every", "fps"))
     clips = []
     for act in acts:
@@ -221,10 +223,15 @@ def plan_clips(kind, prof):
         moves = any(w in act.name.lower() for w in MOVING) if moves is None else moves
         keys = keyed_frames(act, lo, hi)
         if count == "keys":
-            if not keys or (len(keys) > 12 and len(keys) > 0.8 * (hi - lo + 1)):
-                warns.append(f"{act.name}: frames=keys asked for the keyed frames, but the clip has "
-                             f"{'none' if not keys else 'a key on nearly every frame (baked without anim.bake_clips?)'}: "
-                             f"using {default[0]} evenly spaced frames instead")
+            span = hi - lo + 1
+            if not keys or (len(keys) > 12 and len(keys) > 0.8 * span):
+                if not want or act.name in want:
+                    why = ("no keys" if not keys else
+                           f"{len(keys)} of its {span} frames keyed, so no poses stand out (an IK walk from rig.legs keys the "
+                           "feet on nearly every frame, and keys a frame or two off for follow-through add more)")
+                    warns.append(f"{act.name}: frames=keys found {why}: using {default[0]} evenly spaced frames instead. "
+                                 "A count that lands on the body's key poses holds them: frames=8 for a 24-frame walk keyed every "
+                                 "3 frames (the 'samples source frames' line shows where it lands)")
                 count = default[0]
             else:
                 frames = [float(k) for k in keys]
@@ -232,8 +239,11 @@ def plan_clips(kind, prof):
             frames = pick_frames(lo, hi, loop, count, every)
         clips.append({"name": act.name, "action": act, "frames": frames, "fps": fps, "loop": loop, "moves": moves,
                       "range": (lo, hi), "keys": keys, "where": where})
-        miss_keys(clips[-1])
-    return clips
+        if not want or act.name in want:  # a clip left out has nothing to say about itself
+            miss_keys(clips[-1])
+    if not want:
+        return clips, []
+    return [next(c for c in clips if c["name"] == n) for n in want], [c for c in clips if c["name"] not in want]
 
 
 def miss_keys(clip):
@@ -281,6 +291,27 @@ def lowest_part(frame, clip):
                     best = (ob.original.name, z)
             ob.to_mesh_clear()
     return best
+
+
+def rest_hint(part):
+    """What to add to a dip error when `part` is below the ground with every rig at rest too: it is misplaced, not
+    animated, and the usual cause is placing it from a bone-parented part's .location."""
+    arms = [o.data for o in bpy.data.objects if o.type == "ARMATURE"]
+    held = [(a, a.pose_position) for a in arms]
+    for a in arms:
+        a.pose_position = "REST"
+    try:
+        low = lowest_part(bpy.context.scene.frame_current, {"action": None})
+        ob = bpy.data.objects.get(part)
+        at_rest = ob is not None and low[0] == part and low[1] < -DIP
+    finally:
+        for a, mode in held:
+            a.pose_position = mode
+    if not at_rest:
+        return ""
+    return (f". {part} is also below the ground with the rig at rest, so it is misplaced, not animated: a part placed from "
+            "a bone-parented part's .location after rig.attach is in the bone's frame, not the world's. Put it where you "
+            "want it with rig.place(part, at=(x, y, z)) (world metres), or give rig.attach `at=`")
 
 
 def analyse(clips, prof, model_filter):
@@ -391,7 +422,7 @@ def run_pass(tag, clips, turn, prof, nf, ids, tmp, render=render_to_array, ext="
             for fi, f in enumerate(clip["frames"]):
                 set_frame(f)
                 for k in ids:
-                    turn.rotation_euler.z = math.radians(iso.facing_angle(prof, k, nf))
+                    turn.rotation_euler.z = math.radians(iso.facing_angle(prof, k, nf, UNIT[0]))
                     out[(ci, fi, k)] = render(path)
     return out
 
@@ -665,7 +696,7 @@ def parts_at_edge(prof, clip, fi, k, nf, sides, cell, anchor):
     """Names of the parts whose bounds reach the cell border on `sides` in one frame and facing: the likely
     cause of a cropped sprite (projected from the posed bounding boxes, a few px of slack)."""
     cw, ch = cell
-    t = math.radians(iso.facing_angle(prof, k, nf))
+    t = math.radians(iso.facing_angle(prof, k, nf, UNIT[0]))
     hits = []
     with pose_clip(clip):
         set_frame(clip["frames"][fi])
@@ -707,8 +738,9 @@ def run_checks(prof, clips, nf, names, raw, sil, has_mask, cell, anchor):
         low = float(clip["lowest"].min())
         if low < -DIP:
             fr = clip["frames"][int(clip["lowest"].argmin())]
-            errors.append(f"{clip['name']}: {lowest_part(fr, clip)[0]} dips {-low * 100:.1f} cm below the ground at frame {fr:g}: "
-                          "the ground hides it and the sprite looks cut off at the feet")
+            part = lowest_part(fr, clip)[0]
+            errors.append(f"{clip['name']}: {part} dips {-low * 100:.1f} cm below the ground at frame {fr:g}: "
+                          "the ground hides it and the sprite looks cut off at the feet" + rest_hint(part))
     # the ground point drifts in a standing clip
     for ci, clip in enumerate(clips):
         if not clip["standing"]:
@@ -769,7 +801,7 @@ def run_checks(prof, clips, nf, names, raw, sil, has_mask, cell, anchor):
                 steps.append(float(np.linalg.norm(v)))
                 d = d - v
             for k in range(nf):
-                t = math.radians(iso.facing_angle(prof, k, nf))
+                t = math.radians(iso.facing_angle(prof, k, nf, UNIT[0]))
                 x, y = d[:, 0] * math.cos(t) - d[:, 1] * math.sin(t), d[:, 0] * math.sin(t) + d[:, 1] * math.cos(t)
                 sx, sy = iso.project(prof, (x, y, 0 * x))
                 m = int(np.hypot(sx, sy).argmax())
@@ -999,7 +1031,7 @@ def load_asset(path, prof):
     def cell(facing):
         """(colour, team, shadow) of the first frame of the clip at facing index `facing`, cut from the sheets."""
         face = craft_meta["facings"][facing]
-        fr = data["frames"][f"{clip}/0" if len(craft_meta["facings"]) == 1 else f"{clip}/{face}/0"]["frame"]
+        fr = data["frames"][f"{clip}/0" if craft_meta["kind"] != "unit" else f"{clip}/{face}/0"]["frame"]
         box = (slice(fr["y"], fr["y"] + fr["h"]), slice(fr["x"], fr["x"] + fr["w"]))
         return tuple(None if sh is None else sh[box] for sh in sheets)
 
@@ -1057,7 +1089,7 @@ def scene_things(prof, own, others):
         nf = len(a["meta"]["facings"])
         radius = reach + (1.1 + 0.9 * j) * prof.tile_m + (0.06 * nf * prof.tile_m)
         for k in range(nf):
-            ang = math.radians(iso.facing_angle(prof, k, nf))
+            ang = math.radians(iso.facing_angle(prof, k, nf, a["meta"]["kind"] == "unit"))
             things.append({"cell": a["cell"](k), "anchor": (a["meta"]["anchor_px"]["x"], a["meta"]["anchor_px"]["y"]),
                            "world": (radius * math.sin(ang), -radius * math.cos(ang)), "footprint_h": None, "team": k})
     return things
@@ -1079,7 +1111,7 @@ def game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint, ext
     captioned 1x images (the team-colour row, the scene) shown in both."""
     ci = next((i for i, c in enumerate(clips) if c["standing"]), 0)
     sprites = [colour[(ci, 0, k)] for k in range(nf)]
-    slot = prof.tile_px if nf > 1 else max(prof.tile_px, cell[0])
+    slot = prof.tile_px if kind == "unit" else max(prof.tile_px, cell[0])
     one = stage(prof, sprites, anchor, cell, footprint if kind == "building" else None, slot)
     first = (f"{clips[ci]['name']}, {prof.tile_px} px tile = {prof.tile_m:g} m, 1.8 m = {1.8 * prof.px_per_m_up:.0f} px", one)
     parts = [first] + list(extra)
@@ -1166,7 +1198,7 @@ def ring_frames(prof, clip, ci, nf, colour, anchor, cell, out_dir):
     radius = (0.9 + 0.06 * nf) * prof.tile_m
     spots = []
     for k in range(nf):
-        a = math.radians(iso.facing_angle(prof, k, nf))
+        a = math.radians(iso.facing_angle(prof, k, nf, UNIT[0]))
         spots.append((k, iso.project(prof, (radius * math.sin(a), -radius * math.cos(a), 0))))
     cw, ch = cell
     xs = [s[0] for _, s in spots]
@@ -1311,22 +1343,37 @@ def main():
     prof = iso.Profile.from_dict(spec.get("profile") or {})
     out = spec["out"]
     name = spec["name"]
-    os.makedirs(os.path.join(out, "preview"), exist_ok=True)
     craft.load.source(spec)
     sc = bpy.context.scene
     marked = sc.get("sprite_kind")
     kind = "tile" if spec.get("tile") else marked or "unit"
-    nf = spec.get("facings") or (1 if kind in ("building", "prop", "tile") else prof.facings)
-    if kind in ("unit",) and nf == 1:
-        kind = "prop"
+    full = prof.facings  # the game's facings: a quick run of one unit renders fewer, in the same cell
+    nf = spec.get("facings") or (1 if kind in ("building", "prop", "tile") else full)
+    if kind == "unit" and nf == 1:
+        rigged = any(o.type == "ARMATURE" for o in bpy.data.objects)
+        if full > 1 and (marked == "unit" or rigged):  # a quick run of a unit: still a unit, one facing of its sheet
+            notes.append("--facings 1 on a unit: renders its first facing (S) in the cell and ground point of the full sheet"
+                         + ("" if marked else " (it has an armature; iso.mark('building') or iso.mark('prop') makes it a static piece)"))
+        else:
+            kind = "prop"
     if kind in ("building", "prop") and nf != 1:
         warns.append(f"the script marked this a {kind} but --facings {nf} turns it: rendering it as a unit")
         kind = "unit"
-    prof.facings = nf
+    UNIT[0] = kind == "unit"
+    all_clips = [a for a in bpy.data.actions if anim_util.fcurves_of(a) and (a.users or a.use_fake_user)]
+    narrowed = kind == "unit" and (nf < full or bool(spec.get("clips")) and len(spec["clips"]) < len(all_clips))
+    if narrowed:  # a quick run must not overwrite the full sheets beside it
+        out = os.path.join(out, "quick")
+        spec["out_label"] = (spec.get("out_label") or out).rstrip("/\\") + "/quick"
+        notes.append(f"narrowed run (--facings {nf}" + (f", --clips {','.join(spec['clips'])}" if spec.get("clips") else "")
+                     + f"): written to {spec['out_label']}, so the full sheets in its parent folder stay. Run without them for the real output")
+    os.makedirs(os.path.join(out, "preview"), exist_ok=True)
+    SUB[0] = "quick" if narrowed else ""
+    prof.facings = full if kind == "unit" and nf == 1 else nf
     mirror = bool(spec.get("mirror")) and nf > 1
     if spec.get("mirror") and nf == 1:
         notes.append("--mirror ignored: one facing")
-    names = iso.facing_names(prof, nf)
+    names = ["S"] if kind == "unit" and nf == 1 else iso.facing_names(prof, nf)
     say(f"scale {prof.px_per_m:.1f} px/m ({prof.px_per_m_up:.1f} up): a 1.8 m person is {1.8 * prof.px_per_m_up:.0f} px tall, "
         f"a tile {prof.tile_px}x{prof.tile_h:g} px")
     turn = tidy_scene(prof)
@@ -1343,12 +1390,14 @@ def main():
                          "symmetric about the screen's vertical axis would light the flipped facings from the wrong side. Set "
                          '"sun": {"azimuth": 0} in the profile to light every asset of the game the same way')
         say(f"mirror: light symmetric about the screen's vertical axis (sun azimuth {prof.sun['azimuth']:g}, a rim each side)")
-    clips = plan_clips(kind, prof)
+    clips, left_out = plan_clips(kind, prof)
     picks = parse_zoom(spec.get("zoom"), clips, names)
     others = [a for a in (load_asset(p, prof) for p in spec.get("with") or []) if a]
-    pts = analyse(clips, prof, lambda o: False)
-    turns = [iso.facing_angle(prof, k, nf) for k in range(nf)]
-    cell, anchor = iso.cell_for(pts, prof, turns=turns, symmetric=nf > 1)
+    pts = analyse(clips + left_out, prof, lambda o: False)  # a narrowed run still fits the cell to every clip
+    turns = [iso.facing_angle(prof, k, nf, UNIT[0]) for k in range(nf)]
+    if kind == "unit" and nf == 1:  # a quick run keeps the cell and ground point of the full sheet
+        turns = [iso.facing_angle(prof, k, full) for k in range(full)]
+    cell, anchor = iso.cell_for(pts, prof, turns=turns, symmetric=kind == "unit")
     footprint = footprint_of(pts, prof, sc.get("sprite_footprint")) if kind == "building" else None
     if footprint:
         over_m = [(float(pts[:, i].max() - pts[:, i].min()) - footprint[i] * prof.tile_m) for i in (0, 1)]
@@ -1443,13 +1492,13 @@ def main():
         clip = clips[ci]
         labels = []
         for i in range(lengths[s]):
-            fname = f"{clip['name']}/{i}" if nf == 1 else f"{clip['name']}/{names[k]}/{i}"
+            fname = f"{clip['name']}/{i}" if kind != "unit" else f"{clip['name']}/{names[k]}/{i}"
             x, y = pos[(s, i)]
             frames_json[fname] = {"frame": {"x": x, "y": y, "w": cw, "h": ch}, "rotated": False, "trimmed": False,
                                   "spriteSourceSize": {"x": 0, "y": 0, "w": cw, "h": ch}, "sourceSize": {"w": cw, "h": ch},
                                   "anchor": {"x": round(ax / cw, 5), "y": round(ay / ch, 5)}}
             labels.append(fname)
-        animations[clip["name"] if nf == 1 else f"{clip['name']}/{names[k]}"] = labels
+        animations[clip["name"] if kind != "unit" else f"{clip['name']}/{names[k]}"] = labels
     meta_clips = {}
     for c in clips:
         meta_clips[c["name"]] = {"frames": len(c["frames"]), "fps": c["fps"], "loop": c["loop"],
@@ -1488,7 +1537,7 @@ def main():
             gifs.append({"clip": clip["name"], "frames": d, "fps": clip["fps"], "gif": os.path.join(pv, clip["name"] + ".gif")})
     ci = next((i for i, c in enumerate(clips) if c["standing"]), 0)
     extra = []
-    slot = prof.tile_px if nf > 1 else max(prof.tile_px, cell[0])
+    slot = prof.tile_px if kind == "unit" else max(prof.tile_px, cell[0])
     if with_team:
         extra.append(("team colours: sheet times colour where the mask is red",
                       team_row(prof, sheet_colour, team, shadow, ci, nf, anchor, cell, slot)))
@@ -1522,6 +1571,7 @@ def finish(info, kind, name, out):
     print("\n".join(lines), flush=True)
     with open(spec["report"], "w") as f:
         json.dump({"errors": errors, "warnings": warns, "notes": notes, "files": info["files"], "gifs": info["gifs"],
+                   "sub": SUB[0],
                    "text": "\n".join(lines)}, f, indent=1)
 
 

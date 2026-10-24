@@ -434,6 +434,7 @@ def cmd_sprites(argv):
             return code
         with open(report) as f:
             data = json.load(f)
+    out = os.path.join(out, data["sub"]) if data.get("sub") else out  # a narrowed run writes to a subfolder, so the full sheets stay
     for g in data["gifs"]:  # a ring of all facings per clip, at the clip's fps, for a person to watch
         frames = os.path.join(out, "preview", ".frames-" + g["clip"])
         if shutil.which("ffmpeg"):

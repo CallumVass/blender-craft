@@ -269,11 +269,14 @@ def facing_names(profile, n=None):
     return NAMES[n or profile.facings]
 
 
-def facing_angle(profile, i, n=None):
+def facing_angle(profile, i, n=None, unit=False):
     """Degrees to turn the model about +Z for facing `i` (0 = toward the viewer, then clockwise on screen).
-    One facing is not turned at all: a building's axes stay on the tile grid."""
+    One facing is not turned at all: a building's axes stay on the tile grid. A `unit` rendered at one facing
+    (a quick run) still faces the viewer, as its first facing does in the full sheet."""
     n = n or profile.facings
-    return 0.0 if n == 1 else 45.0 - 360.0 / n * i
+    if n == 1:
+        return 45.0 if unit else 0.0
+    return 45.0 - 360.0 / n * i
 
 
 def mirror_of(i, n):
