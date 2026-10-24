@@ -315,17 +315,66 @@ def _bone_target(arm, target, c, field):
         setattr(c, field if field == "target" else "pole_target", target)
 
 
-def ik(arm, bone, target, chain=2, pole=None, pole_angle=-90):
+def ik(arm, bone, target, chain=2, pole=None, pole_angle=None):
     """IK on `bone` reaching for `target` over `chain` bones. `target` and `pole` are objects (foot targets,
     empties) or names of bones of `arm` (a hand reaching for a grip bone on a rifle: `ik(arm, "forearm.L",
-    "grip.L", pole="elbow.L")`). Bake before exporting (`anim.bake_clips`)."""
+    "grip.L", pole="elbow.L")`). The middle joint (elbow, knee) points at `pole`: put it where the joint
+    should go, behind and a little out for an elbow, in front for a knee. `pole_angle` (degrees) is worked
+    out from the rest pose so that holds whatever the bones' roll; pass a number only to override it. Bake
+    before exporting (`anim.bake_clips`)."""
     c = arm.pose.bones[bone].constraints.new("IK")
     _bone_target(arm, target, c, "target")
     c.chain_count = chain
     if pole is not None:
         _bone_target(arm, pole, c, "pole")
-        c.pole_angle = math.radians(pole_angle)
+        if pole_angle is not None:
+            c.pole_angle = math.radians(pole_angle)
+        else:
+            c.pole_angle = _pole_angle(arm, bone, chain, pole)
+            for _ in range(4):  # then measure the solved joint and close the gap
+                miss = _pole_miss(arm, bone, chain, pole)
+                if abs(miss) < 1e-3:
+                    break
+                c.pole_angle -= miss
     return c
+
+
+def _pole_miss(arm, bone, chain, pole):
+    """Signed angle (radians) from the pole to where the chain's middle joint is now, around the chain's line."""
+    bpy.context.view_layer.update()
+    pb = arm.pose.bones[bone]
+    base = pb
+    for _ in range(chain - 1):
+        base = base.parent
+    s, e, h = base.head, pb.head, pb.tail  # armature space, as solved
+    p = arm.pose.bones[pole].head if isinstance(pole, str) else arm.matrix_world.inverted() @ pole.matrix_world.translation
+    axis = (h - s).normalized()
+    flat = lambda v: (v - s) - axis * (v - s).dot(axis)
+    a, b = flat(p), flat(e)
+    if a.length < 1e-6 or b.length < 1e-6:
+        return 0.0
+    ang = a.angle(b)
+    return ang if axis.dot(a.cross(b)) > 0 else -ang
+
+
+def _pole_angle(arm, bone, chain, pole):
+    """The IK pole angle that puts the chain's middle joint on the side of `pole`, from the rest pose. A fixed
+    angle only suits one bone roll: -90 is right for rig.biped's legs and points its elbows the opposite way."""
+    tip = arm.data.bones[bone]
+    base = tip
+    for _ in range(chain - 1):
+        base = base.parent
+    if isinstance(pole, str):
+        p = arm.data.bones[pole].head_local
+    else:
+        bpy.context.view_layer.update()
+        p = arm.matrix_world.inverted() @ pole.matrix_world.translation
+    along = base.tail_local - base.head_local
+    normal = (tip.tail_local - base.head_local).cross(p - base.head_local)
+    want = normal.cross(along)
+    x = base.matrix_local.to_3x3().col[0]
+    angle = x.angle(want)
+    return -angle if along.dot(x.cross(want)) > 0 else angle
 
 
 def stretch(arm, bone, target, volume="NO_VOLUME"):
@@ -343,7 +392,7 @@ class Legs:
     pose (a stance step in a shoot clip). The targets' clips are named `<clip>.<target name>` and
     `anim.bake_clips(arm, clips, helpers=legs.helpers)` bakes them into the rig and removes them."""
 
-    def __init__(self, arm, toe=None, floor=None, pole=1.0, pole_angle=-90):
+    def __init__(self, arm, toe=None, floor=None, pole=1.0, pole_angle=None):
         bones = arm.data.bones
         self.arm = arm
         self.s = bones["thigh.L"].head_local.z / (0.53 * 1.8)  # the legs' size against an adult 1.8 m's, which the numbers are for
@@ -444,7 +493,7 @@ class Legs:
         return 2 * reach / (stance * k) * fps
 
 
-def legs(arm, toe=None, floor=None, pole=1.0, pole_angle=-90):
+def legs(arm, toe=None, floor=None, pole=1.0, pole_angle=None):
     """IK legs with foot targets on a `biped()`: see `Legs`. `toe` is (y, z), the front of the boot's sole at rest
     (default: the foot bone's tail); `floor` m is how far the targets sit below the rest ankle so the sole meets
     z = 0 (default -0.014 for a 1.8 m figure)."""

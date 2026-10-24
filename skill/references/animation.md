@@ -102,7 +102,11 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   points down has its X, Z flipped from one that points up. Don't guess: `rig.axes(arm, "arm.R")` returns which
   world direction each local axis points at rest, and prints where positive X and Z swing the tip.
 - IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`; `target` and `pole` are objects or bone
-  names of the rig (`rig.ik(arm, "forearm.L", "grip.L", pole="elbow.L")`). Bake before export (below).
+  names of the rig (`rig.ik(arm, "forearm.L", "grip.L", pole="elbow.L")`). The elbow or knee points exactly at
+  the pole (the pole angle is worked out from the rig, whatever the bones' roll), so the pole decides the pose:
+  for an elbow, behind and a little out from where the elbow should be and below the shoulder (a pole up by the
+  head gives a chicken wing); for a knee, in front. Check a clip's extreme frames in `look --anim <clip>`: an arm
+  through the face or bent backwards is a pole in the wrong place. Bake before export (below).
 - **Props get bones of their own** (a bow, a rifle, a lantern): extra bones in `rig.biped(extra=...)` that point
   +Y (`head` at the pivot, `tail` = head + (0, 0.1, 0)) and have `root` as parent. Root is never posed, so such a
   bone's axes are the world's (`rig.axes` confirms) and its keys are world metres and degrees: `location`
