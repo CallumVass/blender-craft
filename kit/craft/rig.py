@@ -74,9 +74,11 @@ def axes(arm, bone, show=True):
     return out
 
 
-def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None):
+def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None, extra=()):
     """A humanoid skeleton `height` tall, standing on z=0 and facing -Y, with .L/.R names (so
-    Blender's mirror tools and most retargeters understand it)."""
+    Blender's mirror tools and most retargeters understand it). `extra` bones, in the same tuple format as
+    `armature()`, are added after the standard ones and may name them as parents (a weapon bone under
+    "chest", IK pole bones, a muzzle flash)."""
     h = height
     hip, chest, neck, head = h * 0.53, h * 0.72, h * 0.83, h * 0.88
     sh, el, wr = h * 0.82, h * 0.63, h * 0.47
@@ -98,7 +100,7 @@ def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None):
             (f"shin.{side}", (s * h * 0.065, -0.01, h * 0.28), (s * h * 0.065, 0.02, h * 0.05), f"thigh.{side}"),
             (f"foot.{side}", (s * h * 0.065, 0.02, h * 0.05), (s * h * 0.065, -h * 0.08, h * 0.015), f"shin.{side}"),
         ]
-    return armature(name, bones, at=at, coll=coll)
+    return armature(name, bones + list(extra), at=at, coll=coll)
 
 
 def skin(obj, arm, method="auto"):

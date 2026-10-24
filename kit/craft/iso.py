@@ -1,0 +1,334 @@
+"""Isometric game sprites: one profile fixes the projection, scale, light and look for a whole game.
+
+Pre-rendered 2D art (Commandos, Age of Empires 2, Rise of Nations) looks "out of sync" when units and
+buildings are rendered with different cameras, scales or lights. So everything here comes from a
+`Profile`, loaded from the game's `sprites.json` (every field optional), and every sprite rendered with the
+same profile matches. `blender-craft sprites` does the rendering; the helpers below are what it, and a
+build script that needs the game's scale (a 2x2-tile house), call. Stdlib only at import, so the CLI loads
+profiles too.
+
+Projection. An orthographic camera at azimuth 45, `elevation` 30 above the ground: a square tile becomes a
+diamond twice as wide as it is high (the height is width * sin(elevation)), and screen x is
+(x + y) / sqrt(2), up is (y - x) / sqrt(2) * sin(el) + z * cos(el). The model, not the camera, turns for each
+facing, so the light stays put on screen: the sun comes from the same side of the picture in every sprite.
+
+Scale. `tile_px` is the diamond's width and `tile_m` the metres a tile's side spans, so the camera sees
+px_per_m = tile_px / (tile_m * sqrt 2) pixels per metre (30.2 at the defaults) and a vertical metre is
+cos(30) of that, 26.1 px. A 1.8 m person is then 47 px tall, 0.73 of a tile's width: the 45-50 px a
+classic 64 px-tile RTS unit has, big enough to read a face, a weapon and a team colour, small enough to
+mass in dozens. A tile of 1.5 m makes a 2x2-tile house 3 m wide (a cottage; model it taller and chunkier
+rather than bigger) and a soldier two thirds of a tile across with his rifle. Change `tile_m` and everything
+rescales together; exaggerating units over buildings is done in the model (a head a fifth of the height, a
+rifle 1.3x), not here, so one rule holds for every asset.
+
+Facings. Index 0 faces the viewer (the model's front, -Y, points at the camera), then clockwise on screen: S,
+SW, W, NW, N, NE, E, SE. A building or prop (`facings` 1) is not turned: its axes lie on the tile grid, its
+-Y front on the lower-left face and its +X side on the lower-right.
+"""
+
+import math
+from dataclasses import asdict, dataclass, field, fields
+
+NAMES = {
+    1: ["front"],
+    4: ["S", "W", "N", "E"],
+    8: ["S", "SW", "W", "NW", "N", "NE", "E", "SE"],
+    16: ["S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW", "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE"],
+}
+AZIMUTH = 45.0  # camera azimuth (as in scene.orbit_point): the camera stands at +X, -Y, looking at the origin
+SNAP = 8  # cells and anchors are multiples of this many px
+
+
+@dataclass
+class Profile:
+    """What every sprite of a game shares. Nested fields merge with their defaults, so a `sprites.json` of
+    {"tile_px": 96, "sun": {"azimuth": 45}} changes just those."""
+
+    tile_px: int = 64  # width of a tile's diamond on screen
+    tile_m: float = 1.5  # metres along one side of a tile
+    elevation: float = 30.0  # camera angle above the ground; 30 gives exact 2:1 diamonds
+    facings: int = 8  # directions a unit turns through: 1, 4, 8 or 16
+    # Where the sun is in the picture: azimuth clockwise from screen-up (0 up, 90 right, 180 down, 315 upper
+    # left), elevation above the ground. Shadows fall away from it.
+    sun: dict = field(default_factory=lambda: {"azimuth": 315.0, "elevation": 55.0})
+    look: dict = field(default_factory=lambda: {"look": "AgX - Punchy", "exposure": 0.5})
+    # Ink: lines between parts and round the silhouette. thickness in whole px; inner False keeps only the
+    # outer outline (small pixel-art sprites, where inner lines fill thin limbs).
+    outline: dict = field(default_factory=lambda: {"on": True, "thickness": 1.0, "color": "#1a0f08", "inner": True})
+    style: str = "painted"  # "painted": anti-aliased with ink; "pixel": 1x, no anti-aliasing, a small palette
+    shadow: str = "baked"  # "baked" into the colour sheet, or "separate" in <id>.shadow.png
+    shadow_opacity: float = 0.5  # how dark the shadow is where it falls (black at this alpha), baked or separate
+    colors: int = 24  # palette size of the pixel style
+
+    @property
+    def px_per_m(self):
+        """Camera-plane pixels per metre: what the orthographic camera's scale is."""
+        return self.tile_px / (self.tile_m * math.sqrt(2))
+
+    @property
+    def px_per_m_up(self):
+        """Screen pixels per metre of height."""
+        return self.px_per_m * math.cos(math.radians(self.elevation))
+
+    @property
+    def tile_h(self):
+        """Height of a tile's diamond on screen."""
+        return self.tile_px * math.sin(math.radians(self.elevation))
+
+    @classmethod
+    def from_dict(cls, data):
+        known = {f.name: f for f in fields(cls)}
+        bad = sorted(set(data) - set(known))
+        if bad:
+            raise ValueError(f"unknown profile field(s) {', '.join(bad)}; known: {', '.join(known)}")
+        p = cls()
+        for key, value in data.items():
+            if isinstance(getattr(p, key), dict):
+                extra = sorted(set(value) - set(getattr(p, key)))
+                if extra:
+                    raise ValueError(f"unknown {key} field(s) {', '.join(extra)}; known: {', '.join(getattr(p, key))}")
+                value = {**getattr(p, key), **value}
+            setattr(p, key, value)
+        p.check()
+        return p
+
+    def check(self):
+        if self.facings not in NAMES:
+            raise ValueError(f"facings must be one of {sorted(NAMES)}, not {self.facings}")
+        if self.style not in ("painted", "pixel"):
+            raise ValueError(f'style must be "painted" or "pixel", not {self.style!r}')
+        if self.shadow not in ("baked", "separate"):
+            raise ValueError(f'shadow must be "baked" or "separate", not {self.shadow!r}')
+        if self.tile_px < 8 or self.tile_px % 2:
+            raise ValueError("tile_px must be an even number of at least 8")
+        if self.tile_m <= 0 or not 10 <= self.elevation <= 80 or not 5 <= self.sun["elevation"] <= 89:
+            raise ValueError("tile_m must be above 0, elevation 10-80 and sun elevation 5-89")
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def load(path):
+    """A Profile from a JSON file."""
+    import json
+    with open(path) as f:
+        return Profile.from_dict(json.load(f))
+
+
+def profile():
+    """The profile of the running `blender-craft sprites` command (defaults under `run` and `look`), so a
+    build script can size things in the game's tiles: `iso.profile().tile_m * 2` is a 2x2 house's side."""
+    import craft
+    return Profile.from_dict(craft.spec.get("profile") or {})
+
+
+def mark(kind, footprint=None):
+    """Say what the scene is: "unit" (turns through the facings), "building" or "prop" (one picture, axes on
+    the tile grid; `footprint` is its (width in X, depth in Y) in tiles, centred on the origin) or "tile".
+    `blender-craft sprites --facings 1` or `--tile` say the same from the command line."""
+    import bpy
+    sc = bpy.context.scene
+    sc["sprite_kind"] = kind
+    if footprint is not None:
+        sc["sprite_footprint"] = [int(footprint[0]), int(footprint[1])]
+
+
+# ---------------------------------------------------------------- facings, projection
+
+
+def facing_names(profile, n=None):
+    return NAMES[n or profile.facings]
+
+
+def facing_angle(profile, i, n=None):
+    """Degrees to turn the model about +Z for facing `i` (0 = toward the viewer, then clockwise on screen).
+    One facing is not turned at all: a building's axes stay on the tile grid."""
+    n = n or profile.facings
+    return 0.0 if n == 1 else 45.0 - 360.0 / n * i
+
+
+def mirror_of(i, n):
+    """The facing that is facing `i` seen in a vertical mirror (SW <-> SE), or `i` itself for S and N."""
+    return (n - i) % n
+
+
+def project(profile, point):
+    """(x, y) pixels, x right and y down, from the ground point, of a world point in metres."""
+    x, y, z = point
+    return _project_many(profile, x, y, z)
+
+
+def to_light(profile):
+    """Unit vector from the ground toward the sun."""
+    a, e = math.radians(profile.sun["azimuth"]), math.radians(profile.sun["elevation"])
+    r, u = math.sin(a), math.cos(a)  # on screen: right, up
+    return (math.cos(e) * (r - u) * math.sqrt(0.5), math.cos(e) * (r + u) * math.sqrt(0.5), math.sin(e))
+
+
+def corners(objects):
+    """World bounding-box corners (N x 3 numpy) of the evaluated, rendering geometry among `objects`."""
+    import bpy
+    import numpy as np
+    from mathutils import Vector
+    dg = bpy.context.evaluated_depsgraph_get()
+    out = []
+    for o in objects:
+        if o.type not in ("MESH", "CURVE", "SURFACE", "META", "FONT") or o.hide_render:
+            continue
+        ev = o.evaluated_get(dg)
+        out += [tuple(ev.matrix_world @ Vector(c)) for c in ev.bound_box]
+    return np.array(out, np.float64).reshape(-1, 3)
+
+
+def cell_for(things, profile, turns=(0.0,), pad=None, symmetric=False):
+    """((width, height), (anchor x, anchor y)) of a cell that holds `things` and the shadow they throw, from
+    their projected extent, snapped up to 8 px. `things` is a list of objects (their bounding boxes) or an
+    N x 3 array of world points in metres; `turns` are the angles (degrees about +Z) the model is shown at,
+    so a unit that turns all round fits at every one. `pad` px are kept clear on every side (default: a
+    sixteenth of a tile's width plus the ink). `symmetric` centres the anchor
+    horizontally, which mirrored facings need. The anchor is the pixel corner the origin lands on."""
+    import numpy as np
+    pts = np.asarray(things, np.float64).reshape(-1, 3) if hasattr(things, "shape") else corners(things)
+    if pad is None:
+        pad = max(4, round(profile.tile_px / 16)) + (math.ceil(profile.outline["thickness"]) if profile.outline["on"] else 0)
+    lx, ly, lz = to_light(profile)
+    reach = np.array([lx, ly]) / lz  # ground distance the shadow of a point 1 m up is displaced, away from the sun
+    lo = np.array([np.inf, np.inf])
+    hi = -lo
+    for t in turns:
+        c, s = math.cos(math.radians(t)), math.sin(math.radians(t))
+        x, y, z = pts[:, 0] * c - pts[:, 1] * s, pts[:, 0] * s + pts[:, 1] * c, np.maximum(pts[:, 2], 0)
+        for px, py, pz in ((x, y, z), (x - reach[0] * z, y - reach[1] * z, 0 * z)):
+            sx, sy = _project_many(profile, px, py, pz)
+            lo = np.minimum(lo, [sx.min(), sy.min()])
+            hi = np.maximum(hi, [sx.max(), sy.max()])
+    lo, hi = lo - pad, hi + pad
+    ay = math.ceil(-lo[1] / SNAP) * SNAP
+    ch = ay + math.ceil(hi[1] / SNAP) * SNAP
+    if symmetric:
+        ax = math.ceil(max(-lo[0], hi[0]) / SNAP) * SNAP
+        return (2 * ax, ch), (ax, ay)
+    ax = math.ceil(-lo[0] / SNAP) * SNAP
+    return (ax + math.ceil(hi[0] / SNAP) * SNAP, ch), (ax, ay)
+
+
+def _project_many(profile, x, y, z):
+    k, el = profile.px_per_m, math.radians(profile.elevation)
+    return (x + y) * math.sqrt(0.5) * k, -((y - x) * math.sqrt(0.5) * math.sin(el) + z * math.cos(el)) * k
+
+
+# ---------------------------------------------------------------- camera and lights
+
+
+def camera(profile, cell, anchor):
+    """The orthographic camera: the world origin lands on pixel corner `anchor` of a `cell` px image, and a
+    metre always spans the same pixels. Made the scene camera."""
+    import bpy
+    from craft import scene
+    old = bpy.data.objects.get("IsoCam")
+    if old is not None:
+        bpy.data.objects.remove(old)
+    cw, ch = cell
+    ax, ay = anchor
+    data = bpy.data.cameras.new("IsoCam")
+    data.type = "ORTHO"
+    data.sensor_fit = "HORIZONTAL"
+    data.ortho_scale = cw / profile.px_per_m  # metres across the frame
+    data.clip_start, data.clip_end = 1.0, 400.0
+    data.shift_x = (cw / 2 - ax) / cw  # shifts are in frame widths
+    data.shift_y = (ay - ch / 2) / cw
+    cam = bpy.data.objects.new("IsoCam", data)
+    scene.link(cam)
+    el, d = math.radians(profile.elevation), 100.0
+    az = math.radians(AZIMUTH)
+    cam.location = (d * math.cos(el) * math.sin(az), -d * math.cos(el) * math.cos(az), d * math.sin(el))
+    cam.rotation_euler = (math.pi / 2 - el, 0, az)
+    bpy.context.scene.camera = cam
+    return cam
+
+
+def _sun(name, direction_to_light, color, energy, angle, shadow=True):
+    import bpy
+    from mathutils import Vector
+    from craft import scene
+    old = bpy.data.objects.get(name)
+    if old is not None:
+        bpy.data.objects.remove(old)
+    data = bpy.data.lights.new(name, "SUN")
+    data.color, data.energy, data.angle, data.use_shadow = color, energy, math.radians(angle), shadow
+    obj = bpy.data.objects.new(name, data)
+    obj.rotation_euler = (-Vector(direction_to_light)).to_track_quat("-Z", "Y").to_euler()
+    return scene.link(obj)
+
+
+def lights(profile):
+    """The game's light, the same for every sprite: a warm key sun from `profile.sun`, a warm rim from the
+    other side to edge the far silhouette, a weak cool fill from the camera that casts no shadow, and a
+    cool sky so shadows go blue instead of grey and the feet are a little darker than the rest."""
+    import bpy
+    from mathutils import Vector
+    from craft import scene
+    out = [_sun("IsoKey", to_light(profile), (1.0, 0.80, 0.56), 4.2, 5)]
+    rim = Profile.from_dict({**profile.to_dict(), "sun": {"azimuth": (profile.sun["azimuth"] + 105) % 360, "elevation": 35}})
+    out.append(_sun("IsoRim", to_light(rim), (1.0, 0.86, 0.62), 2.2, 8, shadow=False))
+    old = bpy.data.objects.get("IsoFill")
+    if old is not None:
+        bpy.data.objects.remove(old)
+    data = bpy.data.lights.new("IsoFill", "AREA")
+    data.color, data.energy, data.size, data.use_shadow = (0.75, 0.84, 1.0), 60.0, 30.0, False
+    fill = bpy.data.objects.new("IsoFill", data)
+    fill.location = (30, -30, 25)
+    scene.aim(fill, (0, 0, 0))
+    out.append(scene.link(fill))
+    world = bpy.data.worlds.new("IsoSky")
+    world.use_nodes = True
+    bg = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+    bg.inputs["Color"].default_value = (0.42, 0.55, 0.85, 1.0)
+    bg.inputs["Strength"].default_value = 0.9
+    bpy.context.scene.world = world
+    return out
+
+
+# ---------------------------------------------------------------- ground tiles
+
+
+def tile_plane(profile, material, name="Tile"):
+    """A flat square a little bigger than one tile, centred on the origin, with `material`. Rendered as a
+    tile (`blender-craft sprites --tile`) only the diamond is kept."""
+    from craft import mesh
+    h = profile.tile_m * 0.6
+    return mesh.from_data(name, [(-h, -h, 0), (h, -h, 0), (h, h, 0), (-h, h, 0)], [(0, 1, 2, 3)], mat=material)
+
+
+def periodic_noise(nt, profile, scale=1.0, detail=2.0, roughness=0.5):
+    """A Noise Texture node (add `Fac` or `Color` to your material) that repeats exactly every tile, along X
+    and Y, in world space. Plain noise doesn't: its left edge wouldn't meet its right. This maps the position
+    onto two circles (one turn per tile) and samples 4D noise there, so a ground tile of it is seamless
+    when laid next to itself. `scale` is features per turn round the circle (about 6 per unit)."""
+    tau = 2 * math.pi / profile.tile_m
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(geo.outputs["Position"], sep.inputs[0])
+
+    def trig(axis, op):
+        mul = nt.nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        nt.links.new(sep.outputs[axis], mul.inputs[0])
+        mul.inputs[1].default_value = tau
+        fn = nt.nodes.new("ShaderNodeMath")
+        fn.operation = op
+        nt.links.new(mul.outputs[0], fn.inputs[0])
+        return fn.outputs[0]
+
+    comb = nt.nodes.new("ShaderNodeCombineXYZ")
+    nt.links.new(trig("X", "COSINE"), comb.inputs["X"])
+    nt.links.new(trig("X", "SINE"), comb.inputs["Y"])
+    nt.links.new(trig("Y", "COSINE"), comb.inputs["Z"])
+    noise = nt.nodes.new("ShaderNodeTexNoise")
+    noise.noise_dimensions = "4D"
+    noise.inputs["Scale"].default_value = scale
+    noise.inputs["Detail"].default_value = detail
+    noise.inputs["Roughness"].default_value = roughness
+    nt.links.new(comb.outputs[0], noise.inputs["Vector"])
+    nt.links.new(trig("Y", "SINE"), noise.inputs["W"])
+    return noise
