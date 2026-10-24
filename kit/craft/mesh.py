@@ -2,7 +2,8 @@
 
 Every builder returns a linked object whose origin is where `at` puts it. `base=True` (the default for
 things that stand on something) puts the origin at the bottom centre, so z=0 is the ground. Raw
-primitives look like programmer art; call `finish()` on hard-surface parts so their edges catch light.
+primitives look like programmer art; call `finish()` on hard-surface parts so their edges catch light, and
+`handmade()` before it on anything that should look shaped by hand (a lean, a wobble, uneven corners).
 """
 
 import math
@@ -259,14 +260,16 @@ def from_data(name, verts, faces, at=(0, 0, 0), mat=None, coll=None):
 # ---------------------------------------------------------------- finishing
 
 
-def finish(obj, bevel=0.02, segments=3, angle=35, weighted=True, profile=0.5):
+def finish(obj, bevel=0.02, segments=3, angle=35, weighted=True, profile=0.5, uneven=0.0, seed=0):
     """Make a hard-surface part read as real: bevel the sharp edges so they catch light, smooth the
     shading by angle, and weight the normals so flat faces stay flat.
 
     `bevel` is in metres (an edge on a real object is rarely sharper than a few millimetres; stylised
     and game props read better with 2-5% of the part's size). It's capped at 30% of the part's
     thinnest side, so thin plates and straps don't fold over. `angle` is the edge angle in degrees
-    above which an edge is beveled and kept sharp.
+    above which an edge is beveled and kept sharp. `uneven` (0..1, 0.3-0.6 for worn or hand-cut things)
+    gives every beveled edge a random share of the bevel, between 1 - uneven and 1 of it, so edges look
+    worn unevenly (`seed` picks which).
     """
     apply_scale(obj)
     me = obj.data
@@ -285,11 +288,27 @@ def finish(obj, bevel=0.02, segments=3, angle=35, weighted=True, profile=0.5):
         b.miter_outer = "MITER_ARC"
         b.harden_normals = True
         b.use_clamp_overlap = True
+        if uneven > 0:
+            _uneven_weights(me, angle, min(uneven, 1.0), seed)
+            b.limit_method = "WEIGHT"
     if weighted:
         w = obj.modifiers.new("WeightedNormal", "WEIGHTED_NORMAL")
         w.keep_sharp = True
         w.weight = 50
     return obj
+
+
+def _uneven_weights(me, angle, uneven, seed):
+    """Bevel weights: 0 on edges flatter than `angle`, a random 1 - uneven .. 1 on the sharper ones."""
+    rnd = random.Random(seed)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    limit = math.radians(angle)
+    weights = [rnd.uniform(1.0 - uneven, 1.0) if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > limit
+               else 0.0 for e in bm.edges]
+    bm.free()
+    attr = me.attributes.get("bevel_weight_edge") or me.attributes.new("bevel_weight_edge", "FLOAT", "EDGE")
+    attr.data.foreach_set("value", weights)
 
 
 def smooth(obj, levels=2, crease_edges=None, angle=None):
@@ -428,6 +447,315 @@ def jitter(obj, amount=0.005, seed=0):
         v.co += Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))) * amount
     obj.data.update()
     return obj
+
+
+# ---------------------------------------------------------------- hand-made shapes
+#
+# Perfect boxes, capsules and spheres read as programmer art. These helpers bend a machined part off its
+# axes the way a modeller's hand would: a lean, a sag, a lumpy surface, corners that don't match. Everything
+# is seeded and deterministic, in metres, and scales to the part's own size.
+
+
+def _cut(bm, axis, cell):
+    """Slice `bm` with planes across local `axis` (0, 1, 2) wherever its vertices are more than `cell` apart,
+    so a flat or long part has enough vertices to bend."""
+    levels = sorted({round(v.co[axis], 5) for v in bm.verts})
+    planes = []
+    for lo, hi in zip(levels, levels[1:]):
+        n = min(14, round((hi - lo) / cell) - 1)
+        planes += [lo + (hi - lo) * (i + 1) / (n + 1) for i in range(n)]
+    normal = Vector((0.0, 0.0, 0.0))
+    normal[axis] = 1.0
+    for p in planes:
+        centre = Vector((0.0, 0.0, 0.0))
+        centre[axis] = p
+        bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
+                               plane_co=centre, plane_no=normal)
+
+
+def _smooth01(x):
+    x = max(0.0, min(1.0, x))
+    return x * x * (3 - 2 * x)
+
+
+def _hand(bm, amount, seed, pin=True, lean=1.0):
+    """Machined to hand-made, in place on a bmesh, all scaled to the part's own size (see `handmade`)."""
+    if amount <= 0 or not bm.verts:
+        return
+    rnd = random.Random(seed)
+    lo = Vector([min(v.co[i] for v in bm.verts) for i in range(3)])
+    hi = Vector([max(v.co[i] for v in bm.verts) for i in range(3)])
+    dims = hi - lo
+    gm = max((max(dims.x, 1e-3) * max(dims.y, 1e-3) * max(dims.z, 1e-3)) ** (1 / 3), 1e-3)  # the part's size
+    longest = max(dims)
+    height = max(dims.z, 1e-6)
+    # Corners (three sharp edges meet) get a nudge of their own, so no two match.
+    corner = bm.verts.layers.int.new("hm_corner")
+    limit = math.radians(40)
+    for v in bm.verts:
+        sharp = sum(1 for e in v.link_edges if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > limit)
+        v[corner] = 1 if sharp >= 3 else 0
+    for axis in range(3):
+        _cut(bm, axis, longest / 7)
+    bm.normal_update()
+    # A low-frequency wobble along the normals, at most about 2% of the part's size.
+    wave = 0.7 * max(gm, 0.5 * longest)
+    off = Vector((rnd.uniform(0, 100), rnd.uniform(0, 100), rnd.uniform(0, 100)))
+    wob = [noise.noise(v.co / wave + off) + 0.5 * noise.noise(v.co * 2.3 / wave + off * 1.7) for v in bm.verts]
+    peak = max((abs(w) for w in wob), default=1.0) or 1.0
+    amp = 0.02 * gm * amount
+    for v, w in zip(bm.verts, wob):
+        d = v.normal * (w / peak * amp)
+        if v[corner]:  # each axis by its own share of the part's size: a thin plate's ends still shift
+            d += Vector([rnd.uniform(-1, 1) * 0.015 * amount * (0.5 * gm + 0.5 * dims[i]) for i in range(3)])
+        if pin:  # the bottom stays flat on its level: no floating, no sinking
+            d.z *= _smooth01((v.co.z - lo.z) / (0.15 * height))
+        v.co += d
+    # A slight lean (a shear that grows with height) and an uneven taper, about the bottom centre.
+    cx, cy = (lo.x + hi.x) / 2, (lo.y + hi.y) / 2
+    heading = rnd.uniform(0, 2 * math.pi)
+    tilt = lean * amount * rnd.uniform(0.01, 0.022)
+    lx, ly = math.cos(heading) * tilt, math.sin(heading) * tilt
+    kx, ky = (amount * rnd.uniform(-0.07, 0.07) for _ in range(2))
+    for v in bm.verts:
+        up = v.co.z - lo.z
+        t = up / height
+        v.co.x = cx + (v.co.x - cx) * (1 + kx * t) + lx * up
+        v.co.y = cy + (v.co.y - cy) * (1 + ky * t) + ly * up
+    if pin:
+        low = min(v.co.z for v in bm.verts)
+        if abs(low - lo.z) > 1e-6:
+            for v in bm.verts:
+                v.co.z += lo.z - low
+    bm.verts.layers.int.remove(corner)
+
+
+def handmade(obj, amount=1.0, seed=0):
+    """Take a built part from machined to hand-made: call it after building the part and before `finish()`,
+    and before turning or placing it (it works in the part's own axes, z up). It slices flat faces so
+    they can bend, then adds a low-frequency wobble along the normals (about 2% of the part's size at
+    amount 1), a slight lean and uneven taper, and a nudge to every corner so no two match. The bottom
+    stays on its level (a footing doesn't float or sink) and the size stays within a few percent, so
+    layouts hold. `amount` 0.3-0.6 for small parts and characters, 1 for walls and props, 1.5-2.5 for
+    rough stone, 0 changes nothing. Different `seed`s give each copy its own wobble."""
+    if amount <= 0:
+        return obj
+    apply_scale(obj)
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    _hand(bm, amount, seed)
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+    return obj
+
+
+def _deform(obj, method, degrees, axis):
+    apply_scale(obj)
+    i = "XYZ".index(axis.upper())
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    extent = max(v.co[i] for v in bm.verts) - min(v.co[i] for v in bm.verts)
+    if extent > 1e-6:
+        _cut(bm, i, extent / 14)  # a part with few vertices along the axis would only kink
+    bm.to_mesh(me)
+    bm.free()
+    mod = obj.modifiers.new(method.title(), "SIMPLE_DEFORM")
+    mod.deform_method = method
+    mod.angle = math.radians(degrees)
+    mod.deform_axis = axis.upper()
+    with bpy.context.temp_override(object=obj, active_object=obj, selected_objects=[obj],
+                                   selected_editable_objects=[obj]):
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+    return obj
+
+
+def bend(obj, degrees, axis="Z"):
+    """Bend a part along `axis` by `degrees` in total, applied at once: a sagging ridge, a bowed plank, a
+    slouched pack, a drooping branch. It bends about the object's origin, which stays put: with the origin
+    at the middle both ends curve the same way (X and Y: a positive angle droops the ends, a negative one
+    lifts them; Z: a positive angle curves them toward -X), with it at one end the far end swings. 3-12
+    degrees reads as a sag, 20+ as a curve. Slices the part along the axis first if it has few vertices."""
+    return _deform(obj, "BEND", degrees, axis)
+
+
+def twist(obj, degrees, axis="Z"):
+    """Twist a part about `axis` by `degrees` from end to end, applied at once: a wrung rope, a warped
+    board (2-6 degrees), a spiral column. Turns about the object's origin; slices along the axis first."""
+    return _deform(obj, "TWIST", degrees, axis)
+
+
+def _frame(a, b, hint, hint_is):
+    """Right-handed axes (x, y, z) with z along a -> b. `hint` is the wanted x ("side") or y ("normal"), made
+    square to z; a hint along the line falls back to another axis."""
+    z = (Vector(b) - Vector(a)).normalized()
+    h = Vector(hint)
+    h -= z * h.dot(z)
+    if h.length < 1e-4:
+        h = Vector((0, 1, 0)) if abs(z.y) < 0.9 else Vector((1, 0, 0))
+        h -= z * h.dot(z)
+    h.normalize()
+    return (h, z.cross(h), z) if hint_is == "side" else (h.cross(z), h, z)
+
+
+def _turn(obj, axes):
+    obj.rotation_euler = Matrix((axes[0], axes[1], axes[2])).transposed().to_euler()
+    return obj
+
+
+def _interp(ts, vals, t):
+    """Monotone cubic through (ts, vals): a smooth profile that never overshoots its sections."""
+    if len(ts) == 1:
+        return vals[0]
+    t = max(ts[0], min(ts[-1], t))
+    k = max(i for i in range(len(ts) - 1) if ts[i] <= t) if t < ts[-1] else len(ts) - 2
+    slopes = [(vals[i + 1] - vals[i]) / max(ts[i + 1] - ts[i], 1e-9) for i in range(len(ts) - 1)]
+    m = []
+    for i in range(len(ts)):
+        if i in (0, len(ts) - 1):
+            m.append(slopes[0] if i == 0 else slopes[-1])
+        elif slopes[i - 1] * slopes[i] <= 0:
+            m.append(0.0)
+        else:
+            m.append((slopes[i - 1] + slopes[i]) / 2)
+    for i, s in enumerate(slopes):  # Fritsch-Carlson: keep each span monotone
+        if abs(s) < 1e-12:
+            m[i] = m[i + 1] = 0.0
+        else:
+            p, q = m[i] / s, m[i + 1] / s
+            if p * p + q * q > 9:
+                f = 3 / math.sqrt(p * p + q * q)
+                m[i], m[i + 1] = f * p * s, f * q * s
+    h = ts[k + 1] - ts[k]
+    u = (t - ts[k]) / h
+    return ((2 * u ** 3 - 3 * u ** 2 + 1) * vals[k] + (u ** 3 - 2 * u ** 2 + u) * h * m[k]
+            + (-2 * u ** 3 + 3 * u ** 2) * vals[k + 1] + (u ** 3 - u ** 2) * h * m[k + 1])
+
+
+def loft(name, a, b, sections, segments=16, mat=None, coll=None, side=(1, 0, 0)):
+    """A closed, capped tube from point `a` to point `b` through cross-sections [(t, width, depth,
+    roundness), ...]: `t` runs 0..1 along the line, width and depth are full sizes in metres, and roundness
+    0 is a rounded box, 1 an ellipse. For chunky limbs with a calf or thigh bulge, a torso wider at the
+    chest than the waist, a jacket flaring at the hem, a boot: more shape than a capsule, no bubble joints
+    when the ends overlap the next part. The ends are rounded off inside the span, so the tube reaches
+    exactly a and b, and the first and last section are the full size just inside them. `side` is the
+    direction the width runs (made square to the line); the object's origin is `a`. Smooth-shaded."""
+    a, b = Vector(a), Vector(b)
+    length = (b - a).length
+    secs = sorted(sections)
+    ts, ws, ds, rs = ([s[i] for s in secs] for i in range(4))
+    caps = []
+    for w, d in ((ws[0], ds[0]), (ws[-1], ds[-1])):
+        caps.append(0.55 * min(w, d) / 2)
+    if caps[0] + caps[1] > 0.6 * length:
+        caps = [c * 0.6 * length / (caps[0] + caps[1]) for c in caps]
+    z0, z1 = caps[0], length - caps[1]
+    bm = bmesh.new()
+
+    def ring(z, w, d, r, scale=1.0):
+        n = 2 + 4 * (1 - max(0.0, min(1.0, r)))
+        out = []
+        for i in range(segments):
+            th = 2 * math.pi * i / segments
+            c, s = math.cos(th), math.sin(th)
+            x = w / 2 * math.copysign(abs(c) ** (2 / n), c)
+            y = d / 2 * math.copysign(abs(s) ** (2 / n), s)
+            out.append(bm.verts.new((x * scale, y * scale, z)))
+        return out
+
+    rings = []
+    angles = (30, 60, 80)  # the dome: rings stepping in from the first section to the tip
+    for ang in reversed(angles):
+        rings.append(ring(caps[0] * (1 - math.sin(math.radians(ang))), ws[0], ds[0], rs[0], math.cos(math.radians(ang))))
+    samples = sorted({ts[0] + (ts[-1] - ts[0]) * i / (4 * (len(ts) - 1)) for i in range(4 * (len(ts) - 1) + 1)} | set(ts))
+    for t in samples:
+        u = (t - ts[0]) / max(ts[-1] - ts[0], 1e-9)
+        rings.append(ring(z0 + u * (z1 - z0), _interp(ts, ws, t), _interp(ts, ds, t), _interp(ts, rs, t)))
+    for ang in angles:
+        rings.append(ring(z1 + caps[1] * math.sin(math.radians(ang)), ws[-1], ds[-1], rs[-1], math.cos(math.radians(ang))))
+    tip0, tip1 = bm.verts.new((0, 0, 0)), bm.verts.new((0, 0, length))
+    for lower, upper in zip(rings, rings[1:]):
+        for i in range(segments):
+            j = (i + 1) % segments
+            bm.faces.new((lower[i], lower[j], upper[j], upper[i]))
+    for i in range(segments):
+        j = (i + 1) % segments
+        bm.faces.new((rings[0][j], rings[0][i], tip0))
+        bm.faces.new((rings[-1][i], rings[-1][j], tip1))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _obj(name, bm, a, coll, mat)
+    obj.data.shade_smooth()
+    return _turn(obj, _frame(a, b, side, "side"))
+
+
+def stone(name, size=(0.5, 0.4, 0.3), at=(0, 0, 0), seed=0, mat=None, coll=None, base=True):
+    """An irregular stone block of `size` (width, depth, height): chamfered edges, corners that don't match,
+    a top that leans in, a wobbling surface. For footings, walls, steps, plinths and cairns: make each stone
+    its own object with its own `seed` and a different size, and lay them with joints and courses that don't
+    line up. Shaded smooth with the chamfers kept sharp, so it needs no `finish()`. Origin at the bottom centre
+    (`base`), whose underside stays flat."""
+    rnd = random.Random(seed)
+    sx, sy, sz = size
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        top = v.co.z > 0
+        v.co = Vector((v.co.x * sx * (1 - (0.06 if top else 0.0)) * rnd.uniform(0.92, 1.08),
+                       v.co.y * sy * (1 - (0.06 if top else 0.0)) * rnd.uniform(0.92, 1.08),
+                       v.co.z * sz * (rnd.uniform(0.9, 1.06) if top else 1.0)))
+    chamfer = 0.1 * min(size) * rnd.uniform(0.7, 1.3)
+    bmesh.ops.bevel(bm, geom=bm.edges[:], offset=chamfer, offset_type="OFFSET", segments=1, affect="EDGES")
+    _hand(bm, 1.3, seed + 1)
+    if base:
+        bmesh.ops.translate(bm, vec=(0, 0, -min(v.co.z for v in bm.verts)), verts=bm.verts)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _obj(name, bm, at, coll, mat)
+    obj.data.shade_smooth()
+    obj.data.set_sharp_from_angle(angle=math.radians(38))
+    return obj
+
+
+def plank(name, a, b, width=0.15, thick=0.04, seed=0, mat=None, coll=None, normal=None):
+    """A board or timber from point `a` to point `b`, `width` across and `thick` through: a slight bow, ends
+    sawn a little off square, one corner chipped, a wobbling surface. For timber frames, fences, floors, doors,
+    shelves, beams and rafters (give each its own `seed`). `normal` is the way the board's face points (its
+    thickness runs along it): default up for a board that lies down, -Y for an upright one. The origin is
+    the middle of the board. Call `finish()` after, as for any hard part (with `uneven` for chips and wear)."""
+    a, b = Vector(a), Vector(b)
+    length = (b - a).length
+    if normal is None:
+        normal = (0, 0, 1) if abs((b - a).normalized().z) < 0.9 else (0, -1, 0)
+    rnd = random.Random(seed)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts:
+        v.co = Vector((v.co.x * width, v.co.y * thick, v.co.z * length))
+    _cut(bm, 2, max(length / 8, 0.05))
+    end = rnd.choice((-1, 1))
+    corner = (rnd.choice((-1, 1)), rnd.choice((-1, 1)))
+    cut = [(rnd.uniform(-0.25, 0.25), rnd.uniform(-0.3, 0.3)) for _ in range(2)]  # each end's slant, across and through
+    bow, bow_w = length * rnd.uniform(0.008, 0.02) * rnd.choice((-1, 1)), length * rnd.uniform(0.0, 0.006) * rnd.choice((-1, 1))
+    grow = rnd.uniform(-0.04, 0.04)
+    for v in bm.verts:
+        x, y, z = v.co
+        at_end = abs(abs(z) - length / 2) < 1e-6
+        if at_end:  # sawn a little off square
+            sgn = 1 if z > 0 else -1
+            slant = cut[0 if sgn < 0 else 1]
+            z += sgn * (x * slant[0] + y * slant[1]) * 0.5
+            if sgn == end and abs(x) > width * 0.45 and abs(y) > thick * 0.45 and (x > 0, y > 0) == (corner[0] > 0, corner[1] > 0):
+                z -= sgn * width * rnd.uniform(0.2, 0.45)  # the chipped corner
+                x -= math.copysign(width * 0.15, x)
+        arch = 1 - (2 * z / length) ** 2
+        x = x * (1 + grow * 2 * z / length) + bow_w * arch
+        y += bow * arch
+        v.co = Vector((x, y, z))
+    _hand(bm, 0.6, seed + 1, pin=False, lean=0.0)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _obj(name, bm, (a + b) / 2, coll, mat)
+    return _turn(obj, _frame(a, b, normal, "normal"))
 
 
 def uv(obj, angle=66, margin=0.02):
