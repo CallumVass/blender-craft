@@ -8,7 +8,7 @@
                                                (animation: pops, euler flips, loop seams, foot sliding)
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
-  blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--to dir]
+  blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--zoom] [--with other.json] [--to dir]
                                                isometric 2D sprite sheets (JSON Hash atlas, team mask, shadows), checked and previewed
   blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
                                                a film for a person to watch: studio, slow orbit, looped
@@ -337,13 +337,36 @@ def cmd_asset(argv):
     return polyhaven.main(argv, CACHE)
 
 
-def parse_counts(value, flag):
-    """8 or walk=8,idle=4: validated here so a typo fails before Blender starts."""
+def parse_counts(value, flag, word=None):
+    """8 or walk=8,idle=4: validated here so a typo fails before Blender starts. `word` is one more value
+    allowed in place of a number (--frames shoot=keys)."""
     for part in value.split(","):
         key, eq, num = part.rpartition("=")
-        if not num.replace(".", "", 1).isdigit() or (eq and not key):
-            fail(f"{flag} takes a number or name=number pairs (walk=8,idle=4), not {value!r}")
+        if not (num == word or num.replace(".", "", 1).isdigit()) or (eq and not key):
+            fail(f"{flag} takes a number{f' or {word}' if word else ''} or name=number pairs (walk=8,idle=4), not {value!r}")
     return value
+
+
+def take_many(argv, flag):
+    """Remove every `flag value` from argv and return the values."""
+    out = []
+    while flag in argv:
+        out.append(take(argv, flag))
+    return out
+
+
+def take_optional(argv, flag):
+    """Remove `flag [value]`: True for the bare flag, else the value, which is the next word unless that is
+    another flag or a file that exists (the script)."""
+    if flag not in argv:
+        return None
+    i = argv.index(flag)
+    nxt = argv[i + 1] if i + 1 < len(argv) else None
+    if nxt is not None and not nxt.startswith("-") and not os.path.exists(nxt):
+        del argv[i:i + 2]
+        return nxt
+    del argv[i]
+    return True
 
 
 def cmd_sprites(argv):
@@ -355,13 +378,19 @@ def cmd_sprites(argv):
     name = take(argv, "--name")
     spec = {
         "clips": take(argv, "--clips", None, lambda v: v.split(",")),
-        "frames": take(argv, "--frames", None, lambda v: parse_counts(v, "--frames")),
+        "frames": take(argv, "--frames", None, lambda v: parse_counts(v, "--frames", "keys")),
         "every": take(argv, "--every", None, lambda v: parse_counts(v, "--every")),
         "fps": take(argv, "--fps", None, lambda v: parse_counts(v, "--fps")),
         "facings": take(argv, "--facings", None, int),
         "mirror": take_bool(argv, "--mirror"),
         "tile": take_bool(argv, "--tile"),
+        "zoom": take_optional(argv, "--zoom"),
     }
+    others = take_many(argv, "--with")
+    for other in others:
+        if not os.path.exists(other):
+            fail(f"--with {other} does not exist: give the other asset's .json (sprites/<id>/<id>.json)")
+    spec["with"] = [bpath(os.path.abspath(o)) for o in others]
     if len(argv) != 1 or not os.path.exists(argv[0]):
         fail(HELP["sprites"])
     target = argv[0]
@@ -388,7 +417,8 @@ def cmd_sprites(argv):
     src, open_file = source_spec(target)
     with tempfile.TemporaryDirectory() as tmp:
         report = os.path.join(tmp, "sprites.json")
-        spec.update(src, name=name, out=bpath(out), report=bpath(report), profile=prof.to_dict(), profile_source=source)
+        spec.update(src, name=name, out=bpath(out), out_label=out, report=bpath(report), profile=prof.to_dict(),
+                    profile_source=source)
         code = job(os.path.join(BLENDER_DIR, "sprites.py"), spec, open_file=open_file)
         if code != 0:
             return code
@@ -407,6 +437,8 @@ def cmd_sprites(argv):
     if data["gifs"] and not shutil.which("ffmpeg"):
         print("sprites: ffmpeg missing, so no gif previews", file=sys.stderr)
     print("sprites: wrote", out)
+    if windows_blender():
+        print("  on Windows:", bpath(out))
     for f in data["files"]:
         print("  " + os.path.join(out, f))
     return 1 if data["errors"] else 0
@@ -481,20 +513,28 @@ HELP = {
   Renders the script's model as isometric 2D game sprites: engine-ready sheets, a JSON atlas, and previews
   to look at. One profile per game (sprites.json) fixes the camera, scale, light, outline and facings, so
   every asset rendered with it matches. Exits 1 on errors (cropped frames, drifting ground point, parts
-  below the ground, a bad team mask, sliding feet).
+  below the ground, a bad team mask, sliding feet in a clip that travels).
   --profile file.json    the game's profile; default ./sprites.json when it exists, else the defaults.
                          Fields (all optional): tile_px 64, tile_m 1.5, elevation 30, facings 8,
                          sun {azimuth 315, elevation 55}, look {look "AgX - Punchy", exposure 0.5},
                          outline {on, thickness 1.0, color}, style painted|pixel, shadow baked|separate,
-                         shadow_opacity 0.5, colors 24 (pixel palette)
+                         shadow_opacity 0.5, colors 24 (pixel palette), clips {name: {frames, fps, loop, moves}}
   --clips walk,idle      which actions, in this order (default: all, by name)
-  --frames 8 | walk=8,idle=4   how many frames of each clip, spread evenly (default by name: idle 4, walk 8,
-                         attack/shoot 6, death 6, else 8). A loop never repeats its first frame at the end
+  --frames 8 | walk=8,idle=4 | shoot=keys   how many frames of each clip, spread evenly (default by name: idle 4,
+                         walk 8, attack/shoot 6, death 6, else 8), or `keys` for exactly the clip's keyed
+                         frames. A loop never repeats its first frame at the end. The command prints the source
+                         frames each clip samples. The script can say it too, iso.clip("shoot", frames="keys",
+                         fps=12, loop=False, moves=False), and so can the profile's `clips`; this beats both
   --every 3 | walk=3     instead, every Nth source frame
   --fps 10 | walk=10     playback rate written to the JSON (default: idle 4, walk 10, run 12, attack 10, death 8)
   --facings 8|16|4|1     units turn through this many directions (S, SW, W, NW, N, NE, E, SE; 0 faces the
                          viewer). 1 renders once with the axes on the tile grid: a building or prop
                          (or iso.mark('building', footprint=(2, 2)) in the script)
+  --zoom [clip/facing/frame]   preview/zoom.png: a key frame per facing (of the first clip that isn't idle), or the
+                         given ones (clip/facing/frame as named in the JSON; shoot/SW/3, shoot/SW, shoot,
+                         comma separated), cropped at 6x nearest-neighbour: judge faces and held props there
+  --with other.json      (repeatable) put another asset's sheets in game.png's scene: buildings in a row, units
+                         round them, sorted by ground y. Render the others first, with the same profile
   --mirror               render S..N and flip for the other facings: only for symmetric models (a rifle in
                          the right hand ends up in the left, and flipped sprites are lit from the right)
   --tile                 render a ground material (iso.tile_plane) as one seamless diamond tile
@@ -502,7 +542,8 @@ HELP = {
                          beside the script)
   Writes <id>.png, <id>.team.png (when a material named Team exists), <id>.shadow.png (shadow "separate"),
   <id>.json (TexturePacker JSON Hash for PixiJS and Phaser), preview/clip-<clip>.png (facings x frames at 2x),
-  preview/game.png (1x and 2x on a grass grid with a 1.8 m figure and one tile), preview/<clip>.gif (ffmpeg).""",
+  preview/game.png (1x and 2x on a grass grid with a 1.8 m figure and one tile, a team-colour row, and the --with scene),
+  preview/zoom.png (--zoom), preview/<clip>.gif (ffmpeg).""",
     "reel": """blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
   A film for a person to watch: studio light on a soft grey sweep, a camera drifting slowly round the
   subject, the whole motion kept in frame, the longest clip looped --loops times. The camera starts on the

@@ -10,7 +10,9 @@ catcher, ink lines, a team-colour mask. Writes into spec["out"]:
   <id>.shadow.png   the shadows, when the profile says shadow "separate" (else they are baked into <id>.png)
   <id>.json         TexturePacker JSON Hash: PixiJS Spritesheet and Phaser read it as it is
   preview/clip-<clip>.png   facings x frames at 2x on a grey checker, to look at
-  preview/game.png          1x and 2x on an isometric grass grid with a 1.8 m figure and one tile
+  preview/game.png          1x and 2x on an isometric grass grid with a 1.8 m figure and one tile, the unit
+                            recoloured in three team colours, and (--with) other assets' sheets beside it
+  preview/zoom.png          --zoom: a key frame per facing at 6x nearest-neighbour, to judge a face or a prop
   preview/.frames-<clip>/   frames of a ring of all facings; the CLI turns them into <clip>.gif
 
 Passes (each over every clip, frame and facing, one scene setup, persistent data): the model alone, the
@@ -67,10 +69,14 @@ STAND = 0.015  # m: the lowest point stays within this of the ground in a standi
 PLANT_HEIGHT = 0.02  # m: within this of its lowest height over the clip, a foot is planted
 SLIDE_WARN, SLIDE_ERR = 1.0, 2.0  # px per frame a planted foot may slide once the game moves at the stride
 SMALL_FACING = 0.6  # a facing whose silhouette is under this share of the median is hard to read
-# clip name contains -> (frames, fps), when --frames / --fps don't say
+MOVING = ("walk", "run", "march", "trot", "gallop")  # a clip with one of these in its name travels (iso.clip moves=)
+TEAM_COLOURS = [("RED", (0.85, 0.16, 0.13)), ("BLUE", (0.18, 0.40, 0.95)), ("YELLOW", (0.95, 0.80, 0.14))]
+ZOOM = 6
+# clip name contains -> (frames, fps), when --frames / --fps / iso.clip / the profile don't say
 CLIP_DEFAULTS = [("idle", 4, 4), ("walk", 8, 10), ("run", 8, 12), ("attack", 6, 10), ("shoot", 6, 10),
                  ("fire", 6, 10), ("death", 6, 8), ("die", 6, 8), ("hit", 4, 10)]
 errors, warns, notes = [], [], []
+TEAM_PARTS = []
 
 
 def say(*a):
@@ -98,6 +104,27 @@ def tidy_scene(prof):
 
 def has_team():
     return any(m.users and m.name.split(".")[0] == "Team" for m in bpy.data.materials)
+
+
+def keys_ok(v):
+    return v if v == "keys" else int(v)
+
+
+def check_team_material():
+    """The team formula multiplies the sprite by the team colour, so the Team material must be a light, nearly
+    neutral grey: a red or dark one goes muddy under any team colour."""
+    for m in bpy.data.materials:
+        if not m.users or m.name.split(".")[0] != "Team" or not m.use_nodes:
+            continue
+        bsdf = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None or bsdf.inputs["Base Color"].is_linked:
+            return
+        rgb = [max(0.0, v) ** (1 / 2.2) for v in bsdf.inputs["Base Color"].default_value[:3]]  # about sRGB
+        hi, lo = max(rgb), min(rgb)
+        if hi < 0.6 or (hi - lo) / max(hi, 1e-6) > 0.3:
+            warns.append(f"material {m.name} is #{''.join(f'{round(c * 255):02x}' for c in rgb)}: the team colour multiplies it "
+                         "(sprite * team colour), so a dark or saturated base turns muddy: make it a light grey such as #e0e0e0")
+        return
 
 
 def parse_map(value, cast=int):
@@ -132,8 +159,19 @@ def pick_frames(lo, hi, cyclic, count=None, every=None):
     return [round(lo + (hi - lo) * i / (count - 1), 3) for i in range(count)]
 
 
-def plan_clips(kind):
-    """[{name, action, frames, fps, loop}] from the actions (or one still clip)."""
+def keyed_frames(act, lo, hi):
+    """Frames carrying a key inside [lo, hi]: what a clip's author posed. A baked clip remembers the frames it
+    was baked from (craft_keys), since baking keys every frame."""
+    if "craft_keys" in act:
+        keys = {float(k) for k in act["craft_keys"]}
+    else:
+        keys = {round(kp.co.x, 3) for fc in anim_util.fcurves_of(act) for kp in fc.keyframe_points}
+    return sorted(k for k in keys if lo <= k <= hi)
+
+
+def plan_clips(kind, prof):
+    """[{name, action, frames, fps, loop, moves, keys, where}] from the actions (or one still clip). Each setting
+    comes from the command line, else the script's iso.clip, else the profile's `clips`, else the defaults."""
     sc = bpy.context.scene
     acts = [a for a in bpy.data.actions if anim_util.fcurves_of(a) and (a.users or a.use_fake_user)]
     want = spec.get("clips")
@@ -146,19 +184,71 @@ def plan_clips(kind):
     else:
         acts.sort(key=lambda a: a.name)
     if kind == "tile" or not acts:
-        return [{"name": "idle", "action": None, "frames": [float(sc.frame_current)], "fps": 1, "loop": True}]
-    frames_s, every_s, fps_s = (parse_map(spec.get(k)) for k in ("frames", "every", "fps"))
+        return [{"name": "idle", "action": None, "frames": [float(sc.frame_current)], "fps": 1, "loop": True,
+                 "moves": False, "keys": [], "where": {}}]
+    frames_s, every_s, fps_s = (parse_map(spec.get(k), keys_ok) for k in ("frames", "every", "fps"))
     clips = []
     for act in acts:
         lo, hi = (int(round(v)) for v in act.frame_range)
         cyclic = bool(act.use_cyclic or anim_util.has_cycles(act))
+        script = act["sprite"].to_dict() if "sprite" in act else {}
+        game = prof.clips.get(act.name, {})
+
+        def pick(key, cli=None):
+            for where, value in (("command line", cli), ("script", script.get(key)), ("profile", game.get(key))):
+                if value is not None:
+                    return value, where
+            return None, "default"
+
         default = next(((n, f) for key, n, f in CLIP_DEFAULTS if key in act.name.lower()), (8, 8))
-        every = lookup(every_s, act.name, None) if lookup(frames_s, act.name, None) is None else None
-        count = lookup(frames_s, act.name, default[0])
-        frames = pick_frames(lo, hi, cyclic, count, every)
-        clips.append({"name": act.name, "action": act, "frames": frames, "fps": lookup(fps_s, act.name, default[1]),
-                      "loop": cyclic, "range": (lo, hi)})
+        where = {}
+        every = None
+        cli_frames, cli_every = lookup(frames_s, act.name, None), lookup(every_s, act.name, None)
+        if cli_frames is None and cli_every:
+            every, where["frames"] = cli_every, "command line"
+            count = None
+        else:
+            count, where["frames"] = pick("frames", cli_frames)
+            if count is None:
+                count = default[0]
+        fps, where["fps"] = pick("fps", lookup(fps_s, act.name, None))
+        fps = default[1] if fps is None else fps
+        loop, where["loop"] = pick("loop")
+        loop = cyclic if loop is None else loop
+        moves, where["moves"] = pick("moves")
+        moves = any(w in act.name.lower() for w in MOVING) if moves is None else moves
+        keys = keyed_frames(act, lo, hi)
+        if count == "keys":
+            if not keys or (len(keys) > 12 and len(keys) > 0.8 * (hi - lo + 1)):
+                warns.append(f"{act.name}: frames=keys asked for the keyed frames, but the clip has "
+                             f"{'none' if not keys else 'a key on nearly every frame (baked without anim.bake_clips?)'}: "
+                             f"using {default[0]} evenly spaced frames instead")
+                count = default[0]
+            else:
+                frames = [float(k) for k in keys]
+        if count != "keys":
+            frames = pick_frames(lo, hi, loop, count, every)
+        clips.append({"name": act.name, "action": act, "frames": frames, "fps": fps, "loop": loop, "moves": moves,
+                      "range": (lo, hi), "keys": keys, "where": where})
+        miss_keys(clips[-1])
     return clips
+
+
+def miss_keys(clip):
+    """Warn when a clip that plays once is sampled between its keyed poses: the poses never reach the sprite."""
+    keys = clip["keys"]
+    if clip["loop"] or len(keys) < 3:
+        return
+    hit = [k for k in keys if any(abs(k - f) < 0.5 for f in clip["frames"])]
+    if 2 * len(hit) < len(keys):
+        warns.append(f"{clip['name']}: its {len(clip['frames'])} sprite frames ({fmt_frames(clip['frames'])}) land on only "
+                     f"{len(hit)} of its {len(keys)} keyed frames ({fmt_frames(keys)}): most keyed poses are skipped. "
+                     f"Use iso.clip('{clip['name']}', frames='keys') or --frames {clip['name']}=keys, or key on the sampled frames")
+
+
+def fmt_frames(frames, limit=12):
+    text = " ".join(f"{f:g}" for f in frames[:limit])
+    return text + (" ..." if len(frames) > limit else "")
 
 
 def pose_clip(clip):
@@ -215,6 +305,7 @@ def analyse(clips, prof, model_filter):
         clip["lowest"] = np.array(low)
         clip["touch"] = np.array(touch)
         clip["feet"] = np.array(pos, np.float64).reshape(len(clip["frames"]), len(feet), 3)
+        clip["foot_names"] = [t.label for t in feet]
         clip["standing"] = bool(np.abs(clip["lowest"]).max() < STAND
                                 and np.ptp(clip["touch"], axis=0).max() < 0.06 and len(clip["frames"]) > 1)
     return np.concatenate(all_pts)
@@ -274,6 +365,11 @@ def render_to_array(path):
     sc = bpy.context.scene
     sc.render.filepath = path
     bpy.ops.render.render(write_still=True)
+    return read_rgba(path)
+
+
+def read_rgba(path):
+    """A PNG as uint8 RGBA, top row first, exactly as stored (no colour management, no premultiplying)."""
     img = bpy.data.images.load(path)
     img.colorspace_settings.name = "Non-Color"
     img.alpha_mode = "CHANNEL_PACKED"
@@ -567,19 +663,50 @@ def side_hits(alpha):
     return [n for n, v in sides.items() if (v > EDGE_ALPHA).sum() >= EDGE_PIXELS]
 
 
-def run_checks(prof, clips, nf, names, raw, sil, has_mask):
+def find_team_parts():
+    """Names of the objects with a Team material slot (found before the passes swap the materials)."""
+    return sorted({o.name for o in bpy.data.objects if o.type in GEOM
+                   and any(s.material and s.material.name.split(".")[0] == "Team" for s in o.material_slots)})
+
+
+def parts_at_edge(prof, clip, fi, k, nf, sides, cell, anchor):
+    """Names of the parts whose bounds reach the cell border on `sides` in one frame and facing: the likely
+    cause of a cropped sprite (projected from the posed bounding boxes, a few px of slack)."""
+    cw, ch = cell
+    t = math.radians(iso.facing_angle(prof, k, nf))
+    hits = []
+    with pose_clip(clip):
+        set_frame(clip["frames"][fi])
+        for o in bpy.data.objects:
+            if o.type not in GEOM or o.name.startswith("Iso") or o.hide_render:
+                continue
+            c = iso.corners([o])
+            if not len(c):
+                continue
+            x, y = c[:, 0] * math.cos(t) - c[:, 1] * math.sin(t), c[:, 0] * math.sin(t) + c[:, 1] * math.cos(t)
+            sx, sy = iso.project(prof, (x, y, np.maximum(c[:, 2], 0)))
+            sx, sy = sx + anchor[0], sy + anchor[1]
+            reach = {"left": sx.min() <= 3, "right": sx.max() >= cw - 3, "top": sy.min() <= 3, "bottom": sy.max() >= ch - 3}
+            if any(reach[s] for s in sides):
+                hits.append(o.name)
+    return hits
+
+
+def run_checks(prof, clips, nf, names, raw, sil, has_mask, cell, anchor):
     slide_notes = []
     # a frame touches its cell border (cropped)
     crop, crop_shadow = {}, {}
     for (ci, fi, k), (ca, ma, sa) in raw.items():
         hit = sorted(set(side_hits(ca)) | set(side_hits(ma)))
         if hit:
-            crop.setdefault((ci, tuple(hit)), []).append(f"{names[k]} f{fi}")
+            crop.setdefault((ci, tuple(hit)), []).append((fi, k))
         if (sa > 96).any() and side_hits(np.where(sa > 96, sa, 0).astype(np.uint8)):
             crop_shadow.setdefault(ci, []).append(f"{names[k]} f{fi}")
     for (ci, hit), where in crop.items():
-        errors.append(f"{clips[ci]['name']}: {len(where)} frame(s) touch the cell border at {'/'.join(hit)} "
-                      f"({', '.join(where[:3])}{'...' if len(where) > 3 else ''}): the sprite is cropped, enlarge the cell")
+        shown = ", ".join(f"{names[k]} f{fi}" for fi, k in where[:3]) + ("..." if len(where) > 3 else "")
+        parts = parts_at_edge(prof, clips[ci], *where[0], nf, hit, cell, anchor)
+        errors.append(f"{clips[ci]['name']}: {len(where)} frame(s) touch the cell border at {'/'.join(hit)} ({shown})"
+                      + (f", reached by {', '.join(parts[:4])}" if parts else "") + ": the sprite is cropped, enlarge the cell")
     for ci, where in crop_shadow.items():
         warns.append(f"{clips[ci]['name']}: the shadow reaches the cell border in {len(where)} frame(s) "
                      f"({', '.join(where[:3])}): it is cut off")
@@ -600,9 +727,10 @@ def run_checks(prof, clips, nf, names, raw, sil, has_mask):
                 s = sil[(ci, fi, k)]
                 rows.append(int(np.nonzero(s.any(1))[0].max()) if s.any() else -1)
             if min(rows) >= 0 and max(rows) - min(rows) > 1:
+                low = lowest_part(clip["frames"][int(clip["lowest"].argmin())], clip)[0]
                 errors.append(f"{clip['name']}/{names[k]}: the lowest pixel row moves {max(rows) - min(rows)} px between "
                               f"frames (rows {min(rows)}-{max(rows)}) though the feet stay on the ground: the ground "
-                              "point drifts")
+                              f"point drifts (lowest part: {low})")
                 break
     # mask pixels outside the colour sprite, and no Team pixels
     if has_mask:
@@ -612,9 +740,10 @@ def run_checks(prof, clips, nf, names, raw, sil, has_mask):
         if bad:
             (ci, fi, k), n = bad[0]
             errors.append(f"team mask of {clips[ci]['name']}/{names[k]} f{fi} has {n} pixels outside the colour sprite "
-                          f"({len(bad)} frame(s) in all)")
+                          f"({len(bad)} frame(s) in all; Team parts: {', '.join(TEAM_PARTS[:5])})")
         if not any(m for _, _, m in outside):
-            errors.append("a material named Team exists but no Team pixels were rendered: it is on a part the camera never sees")
+            errors.append(f"a material named Team exists but no Team pixels were rendered: it is on a part the camera never sees "
+                          f"({', '.join(TEAM_PARTS[:5]) or 'no object uses it'})")
     # a facing much smaller than the others
     if nf > 1:
         for ci, clip in enumerate(clips):
@@ -624,39 +753,57 @@ def run_checks(prof, clips, nf, names, raw, sil, has_mask):
             if med and small:
                 warns.append(f"{clip['name']}: silhouette much smaller than the median from {', '.join(small)}: "
                              "probably hard to read from that side")
-    # a planted foot slides; the game speed that matches the stride
+    # a planted foot slides. In a clip that travels the game moves the character at the stride, so only the slide
+    # left over counts, and the speed is reported; in any other clip the character stays put and a foot that
+    # moves while planted is at most a note (a stance step does that on purpose).
     stride = {}
+    planted_rule = f"planted = within {PLANT_HEIGHT * 100:g} cm of its lowest point in the clip"
     for clip in clips:
         feet = clip["feet"]
         if feet.shape[1] == 0 or feet.shape[0] < 3:
             continue
-        res, steps = [], []
+        worst, steps = (0.0, None, None, None), []
         n = feet.shape[0]
         for j in range(feet.shape[1]):
             p = feet[:, j]
             planted = p[:, 2] - p[:, 2].min() < PLANT_HEIGHT
             idx = [(i, (i + 1) % n) for i in range(n if clip["loop"] else n - 1)]
-            d = np.array([p[b, :2] - p[a, :2] for a, b in idx if planted[a] and planted[b]])
-            if not len(d):
+            pairs = [(a, b) for a, b in idx if planted[a] and planted[b]]
+            if not pairs:
                 continue
-            v = d.mean(0)  # the game moves the character this far per frame: the foot then stands still
-            steps.append(float(np.linalg.norm(v)))
-            for e in d - v:
-                a, b = iso.project(prof, (*e, 0)), (0, 0)
-                res.append(math.hypot(a[0] - b[0], a[1] - b[1]))
-        if not res:
+            d = np.array([p[b, :2] - p[a, :2] for a, b in pairs])
+            if clip["moves"]:
+                v = d.mean(0)  # the game moves the character this far per frame: the foot then stands still
+                steps.append(float(np.linalg.norm(v)))
+                d = d - v
+            for k in range(nf):
+                t = math.radians(iso.facing_angle(prof, k, nf))
+                x, y = d[:, 0] * math.cos(t) - d[:, 1] * math.sin(t), d[:, 0] * math.sin(t) + d[:, 1] * math.cos(t)
+                sx, sy = iso.project(prof, (x, y, 0 * x))
+                m = int(np.hypot(sx, sy).argmax())
+                if np.hypot(sx, sy)[m] > worst[0]:
+                    worst = (float(np.hypot(sx, sy)[m]), clip["foot_names"][j], names[k], clip["frames"][pairs[m][0]])
+        if clip["moves"] and steps:
+            speed = float(np.mean(steps)) * clip["fps"]
+            if speed > 0.1:
+                n_f = len(clip["frames"])
+                stride[clip["name"]] = speed
+                slide_notes.append(f"{clip['name']}: move the character at {speed:.2f} m/s ({speed / prof.tile_m:.2f} tiles/s) so the "
+                                   f"planted feet stand still: stride {speed * n_f / clip['fps']:.2f} m x {clip['fps']:g} fps / {n_f} frames")
+        px, foot, face, at = worst
+        if foot is None:
             continue
-        worst = max(res)
-        speed = float(np.mean(steps)) * clip["fps"]
-        if speed > 0.1:
-            n_f = len(clip["frames"])
-            stride[clip["name"]] = speed
-            slide_notes.append(f"{clip['name']}: move the character at {speed:.2f} m/s ({speed / prof.tile_m:.2f} tiles/s) so the "
-                               f"planted feet stand still: stride {speed * n_f / clip['fps']:.2f} m x {clip['fps']:g} fps / {n_f} frames")
-        if worst > SLIDE_ERR:
-            errors.append(f"{clip['name']}: a planted foot slides up to {worst:.1f} px per frame even when the game moves at the stride")
-        elif worst > SLIDE_WARN:
-            warns.append(f"{clip['name']}: a planted foot slides up to {worst:.1f} px per frame at the matching game speed")
+        if clip["moves"]:
+            msg = (f"{clip['name']}: {foot} slides up to {px:.1f} px per frame facing {face} (from frame {at:g}) while planted, "
+                   f"even when the game moves at the stride ({planted_rule})")
+            if px > SLIDE_ERR:
+                errors.append(msg + ": the foot moves unevenly, so no game speed fits")
+            elif px > SLIDE_WARN:
+                warns.append(msg)
+        elif px > SLIDE_WARN:
+            notes.append(f"{clip['name']}: {foot} moves {px:.1f} px per frame facing {face} (from frame {at:g}) while planted "
+                         f"({planted_rule}). Fine for a stance step; a foot that should stay put is skating. "
+                         f"This clip doesn't travel: name it walk/run or iso.clip(..., moves=True) if it should")
     notes.extend(slide_notes)
     return stride
 
@@ -792,22 +939,232 @@ def stage(prof, sprites, anchor, cell, footprint, slot, free_slots=2):
     return canvas
 
 
-def game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint):
-    """1x on top of 2x, each a field of grass with the sprites on it, as the player sees them."""
+def recolour(sprite, mask, team):
+    """The game's team-colour formula, `mix(sprite, sprite * team, mask.r)`, on straight-alpha RGBA uint8
+    arrays: the sprite sheet cell, its team sheet cell, and a team colour (0..1 RGB)."""
+    m = mask[:, :, :1] / 255.0
+    out = sprite.copy()
+    rgb = sprite[:, :, :3] / 255.0
+    out[:, :, :3] = np.rint(np.clip(rgb * (1 - m) + rgb * np.array(team) * m, 0, 1) * 255)
+    return out
+
+
+def strip(prof, sprites, anchor, cell, slot, labels=None, shadows=None):
+    """A strip of grass with `sprites` (RGBA uint8, each over its `shadows` entry when given) standing on it,
+    one `slot` px apart, labelled above. Returns a float RGB image."""
+    cw, ch = cell
+    margin, text = 12, 14
+    ground_y = anchor[1] + text + margin
+    height = int(ground_y + (ch - anchor[1]) + margin)
+    canvas = np.zeros((height, margin * 2 + slot * len(sprites), 3), np.float32)
+    draw_grass(canvas, prof, (margin + slot / 2, ground_y), (0.5, 0.5))
+    for i, spr in enumerate(sprites):
+        gx = margin + slot * (i + 0.5)
+        if shadows is not None:
+            spr = over(spr, shadows[i])
+        blend(canvas, spr, int(gx - anchor[0]), int(ground_y - anchor[1]))
+        if labels:
+            text_at(canvas, labels[i], gx - text_width(labels[i], 1) / 2, 6, 1, (1, 1, 1))
+    return canvas
+
+
+def team_row(prof, sheet, team, shadow, ci, nf, anchor, cell, slot):
+    """The unit in each team colour, at the facing that turns to the camera and the one that turns away."""
+    ks = sorted({0, nf // 2})
+    sprites, labels, shadows = [], [], []
+    for name, col in TEAM_COLOURS:
+        for k in ks:
+            sprites.append(recolour(sheet[(ci, 0, k)], team[(ci, 0, k)], col))
+            shadows.append(shadow[(ci, 0, k)])
+            labels.append(name if k == ks[0] else "")
+    return strip(prof, sprites, anchor, cell, slot, labels, shadows if prof.shadow == "separate" else None)
+
+
+def load_asset(path, prof):
+    """Another asset's sheets, from its JSON: what `--with` places in the game view. None (and a warning)
+    when it is not a sprite sheet this command wrote."""
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+        meta, craft_meta = data["meta"], data["meta"]["craft"]
+    except (OSError, ValueError, KeyError):
+        warns.append(f"--with {path}: not a blender-craft sprite JSON, left out")
+        return None
+    if craft_meta["kind"] == "tile":
+        warns.append(f"--with {path}: a ground tile, left out")
+        return None
+    here = os.path.dirname(path)
+    files = craft_meta.get("files") or {}
+
+    def sheet(name):
+        full = os.path.join(here, name) if name else None
+        return read_rgba(full) if full and os.path.exists(full) else None
+
+    clips = craft_meta["clips"]
+    clip = "idle" if "idle" in clips else next((n for n, c in clips.items() if c.get("standing")), next(iter(clips)))
+    sheets = [sheet(meta["image"]), sheet(files.get("team")), sheet(files.get("shadow"))]
+
+    def cell(facing):
+        """(colour, team, shadow) of the first frame of the clip at facing index `facing`, cut from the sheets."""
+        face = craft_meta["facings"][facing]
+        fr = data["frames"][f"{clip}/0" if len(craft_meta["facings"]) == 1 else f"{clip}/{face}/0"]["frame"]
+        box = (slice(fr["y"], fr["y"] + fr["h"]), slice(fr["x"], fr["x"] + fr["w"]))
+        return tuple(None if sh is None else sh[box] for sh in sheets)
+
+    for key, want in (("tile_px", prof.tile_px), ("tile_m", prof.tile_m), ("elevation", prof.elevation)):
+        if craft_meta.get(key) != want:
+            warns.append(f"--with {path}: rendered with {key} {craft_meta.get(key)}, this profile has {want}: "
+                         "the sizes in the scene don't match what the game would show")
+    return {"meta": craft_meta, "cell": cell}
+
+
+def scene_view(prof, things):
+    """Everything in one game view, from `scene_things`: shadows first, then sprites sorted by ground y (a
+    building by the bottom corner of its footprint), as an engine draws them. Team-coloured in turn.
+    Returns a float RGB image."""
+    placed = []
+    for t in things:
+        gx, gy = iso.project(prof, (*t["world"], 0.0))
+        sort_y = gy + (t["footprint_h"] / 2 if t["footprint_h"] else 0)
+        colour, team, shadow = t["cell"]
+        if team is not None:
+            colour = recolour(colour, team, TEAM_COLOURS[t["team"] % len(TEAM_COLOURS)][1])
+        placed.append((sort_y, gx - t["anchor"][0], gy - t["anchor"][1], colour, shadow))
+    x0 = min(p[1] for p in placed) - 12
+    y0 = min(p[2] for p in placed) - 12
+    x1 = max(p[1] + p[3].shape[1] for p in placed) + 12
+    y1 = max(p[2] + p[3].shape[0] for p in placed) + 12
+    canvas = np.zeros((int(y1 - y0), int(x1 - x0), 3), np.float32)
+    draw_grass(canvas, prof, (-x0, -y0), (0.0 if things[0]["footprint_h"] else 0.5,) * 2)
+    for sort_y, x, y, colour, shadow in sorted(placed, key=lambda p: p[0]):
+        if shadow is not None:
+            blend(canvas, shadow, int(round(x - x0)), int(round(y - y0)))
+    for sort_y, x, y, colour, shadow in sorted(placed, key=lambda p: p[0]):
+        blend(canvas, colour, int(round(x - x0)), int(round(y - y0)))
+    return canvas
+
+
+def scene_things(prof, own, others):
+    """Place this asset and the --with assets (dicts of load_asset's shape): buildings in a row, then each unit
+    asset in a ring round them, every facing standing in the direction it faces."""
+    assets = [own] + others
+    buildings = [a for a in assets if a["meta"].get("footprint_tiles")]
+    units = [a for a in assets if not a["meta"].get("footprint_tiles")]
+    things, x = [], 0.0
+    for i, a in enumerate(buildings):
+        fw, fd = a["meta"]["footprint_tiles"]
+        cx = x + fw * prof.tile_m / 2
+        x += (fw + 0.5) * prof.tile_m
+        things.append({"cell": a["cell"](0), "anchor": (a["meta"]["anchor_px"]["x"], a["meta"]["anchor_px"]["y"]),
+                       "world": (cx, 0.0), "footprint_h": a["meta"]["footprint_px"]["h"], "team": i})
+    half = x / 2
+    for t in things:
+        t["world"] = (t["world"][0] - half, 0.0)
+    reach = max([a["meta"]["footprint_tiles"][0] * prof.tile_m / 2 for a in buildings] + [0.0]) + half
+    for j, a in enumerate(units):
+        nf = len(a["meta"]["facings"])
+        radius = reach + (1.1 + 0.9 * j) * prof.tile_m + (0.06 * nf * prof.tile_m)
+        for k in range(nf):
+            ang = math.radians(iso.facing_angle(prof, k, nf))
+            things.append({"cell": a["cell"](k), "anchor": (a["meta"]["anchor_px"]["x"], a["meta"]["anchor_px"]["y"]),
+                           "world": (radius * math.sin(ang), -radius * math.cos(ang)), "footprint_h": None, "team": k})
+    return things
+
+
+def stack(parts, width):
+    """Captioned images (caption, float RGB) one under another, each padded to `width`."""
+    out = []
+    for cap, img in parts:
+        bar = np.zeros((20, width, 3), np.float32) + 0.12
+        text_at(bar, cap, 6, 6, 1, (1, 1, 1))
+        pad = np.zeros((img.shape[0], width - img.shape[1], 3), np.float32) + 0.12
+        out += [bar, np.concatenate([img, pad], axis=1)]
+    return np.concatenate(out, axis=0)
+
+
+def game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint, extra=()):
+    """1x on top of 2x, each a field of grass with the sprites on it, as the player sees them. `extra` are more
+    captioned 1x images (the team-colour row, the scene) shown in both."""
     ci = next((i for i, c in enumerate(clips) if c["standing"]), 0)
     sprites = [colour[(ci, 0, k)] for k in range(nf)]
     slot = prof.tile_px if nf > 1 else max(prof.tile_px, cell[0])
     one = stage(prof, sprites, anchor, cell, footprint if kind == "building" else None, slot)
-    two = np.kron(one, np.ones((2, 2, 1), np.float32))
-    w = two.shape[1]
-    parts = []
-    for img, cap in ((one, f"1X: {clips[ci]['name']}, {prof.tile_px} px tile = {prof.tile_m:g} m, "
-                           f"1.8 m = {1.8 * prof.px_per_m_up:.0f} px"), (two, "2X")):
-        bar = np.zeros((20, w, 3), np.float32) + 0.12
-        text_at(bar, cap, 6, 6, 1, (1, 1, 1))
-        pad = np.zeros((img.shape[0], w - img.shape[1], 3), np.float32) + 0.12
-        parts += [bar, np.concatenate([img, pad], axis=1)]
-    return to_rgba(np.concatenate(parts, axis=0))
+    first = (f"{clips[ci]['name']}, {prof.tile_px} px tile = {prof.tile_m:g} m, 1.8 m = {1.8 * prof.px_per_m_up:.0f} px", one)
+    parts = [first] + list(extra)
+    width = max(img.shape[1] for _, img in parts)
+    one_x = stack([("1X: " + cap, img) for cap, img in parts], width)
+    two = stack([("2X: " + cap, np.kron(img, np.ones((2, 2, 1), np.float32))) for cap, img in parts], width * 2)
+    top = np.concatenate([one_x, np.zeros((one_x.shape[0], width * 2 - width, 3), np.float32) + 0.12], axis=1)
+    return to_rgba(np.concatenate([top, two], axis=0))
+
+
+def parse_zoom(value, clips, names):
+    """--zoom -> [(clip index, frame or None, facing or None)] for the default pick; --zoom shoot/SW/3 (clip/facing/
+    frame, the names in the JSON; trailing parts may be left off, several separated by commas) for those. None
+    stands for 'the key frame' or 'every facing'. A bad name is an error before anything renders."""
+    if not value:
+        return None
+    if value is True:
+        ci = next((i for i, c in enumerate(clips) if c["name"] != "idle"), 0)
+        return [(ci, None, None)]
+    out = []
+    for item in str(value).split(","):
+        bits = item.strip("/").split("/")
+        ci = next((i for i, c in enumerate(clips) if c["name"] == bits[0]), None)
+        if ci is None:
+            raise SystemExit(f"--zoom {item}: no clip {bits[0]}; the clips are {', '.join(c['name'] for c in clips)}")
+        k = None
+        if len(bits) > 1:
+            lower = [n.lower() for n in names]
+            if bits[1].lower() not in lower:
+                raise SystemExit(f"--zoom {item}: no facing {bits[1]}; the facings are {', '.join(names)}")
+            k = lower.index(bits[1].lower())
+        fi = None
+        if len(bits) > 2:
+            if not bits[2].isdigit() or int(bits[2]) >= len(clips[ci]["frames"]):
+                raise SystemExit(f"--zoom {item}: frame {bits[2]} is not one of {clips[ci]['name']}'s {len(clips[ci]['frames'])} frames (0-{len(clips[ci]['frames']) - 1})")
+            fi = int(bits[2])
+        out.append((ci, fi, k))
+    return out
+
+
+def key_frame(clips, ci, nf, sil):
+    """The sprite frame of a clip that differs most from its first: the pose worth a close look."""
+    n = len(clips[ci]["frames"])
+    if n == 1:
+        return 0
+    diff = [sum(int((sil[(ci, fi, k)] ^ sil[(ci, 0, k)]).sum()) for k in range(nf)) for fi in range(n)]
+    return int(np.argmax(diff))
+
+
+def zoom_view(prof, picks, clips, nf, names, colour, sil, anchor):
+    """Frames at 6x nearest-neighbour, cropped to the sprite, on the game's grass: a key frame per facing, or
+    the picked ones. Faces and held props are a few pixels at 1x; this is where to judge them."""
+    cells = []
+    for ci, fi, k in picks:
+        fi = key_frame(clips, ci, nf, sil) if fi is None else fi
+        for kk in range(nf) if k is None else [k]:
+            cells.append((ci, fi, kk))
+    rows = [np.nonzero(sil[c].any(1))[0] for c in cells]
+    cols = [np.nonzero(sil[c].any(0))[0] for c in cells]
+    top, bottom = min(r.min() for r in rows if len(r)) - 4, max(r.max() for r in rows if len(r)) + 5
+    left, right = min(c.min() for c in cols if len(c)) - 4, max(c.max() for c in cols if len(c)) + 5
+    top, left = max(top, 0), max(left, 0)
+    w, h = right - left, bottom - top
+    z = ZOOM if w * ZOOM <= 900 else max(2, 900 // w)
+    per_row = min(len(cells), 4)
+    label_h = 20
+    tile_w, tile_h = w * z, h * z + label_h
+    n_rows = math.ceil(len(cells) / per_row)
+    img = np.zeros((n_rows * tile_h, per_row * tile_w, 3), np.float32) + 0.12
+    for i, (ci, fi, k) in enumerate(cells):
+        x, y = (i % per_row) * tile_w, (i // per_row) * tile_h
+        grass = np.zeros((h, w, 3), np.float32)
+        draw_grass(grass, prof, (anchor[0] - left, anchor[1] - top), (0.5, 0.5))
+        blend(grass, colour[(ci, fi, k)][top:bottom, left:right], 0, 0)
+        img[y + label_h:y + tile_h, x:x + tile_w] = np.kron(grass, np.ones((z, z, 1), np.float32))
+        text_at(img, f"{clips[ci]['name']}/{names[k]}/{fi}  {z}X", x + 6, y + 6, 1, (0.8, 0.9, 1.0))
+    return to_rgba(img)
 
 
 def ring_frames(prof, clip, ci, nf, colour, anchor, cell, out_dir):
@@ -967,7 +1324,9 @@ def main():
     if mirror:
         warns.append("--mirror flips 5 facings into 8: it only suits symmetric models (a rifle in the right hand ends up "
                      "in the left), and flipped sprites are lit from the upper right; shadows are rendered, not flipped")
-    clips = plan_clips(kind)
+    clips = plan_clips(kind, prof)
+    picks = parse_zoom(spec.get("zoom"), clips, names)
+    others = [a for a in (load_asset(p, prof) for p in spec.get("with") or []) if a]
     pts = analyse(clips, prof, lambda o: False)
     turns = [iso.facing_angle(prof, k, nf) for k in range(nf)]
     cell, anchor = iso.cell_for(pts, prof, turns=turns, symmetric=nf > 1)
@@ -977,10 +1336,17 @@ def main():
         if max(over_m) > 0.5 * prof.tile_m:
             warns.append(f"the model is {max(over_m):.2f} m wider than its {footprint[0]}x{footprint[1]} tile footprint")
     cw, ch = cell
-    say(f"{kind} '{name}': {nf} facing(s){' (5 rendered + mirrored)' if mirror else ''}, cell {cw}x{ch}, ground point {anchor}, "
-        f"clips: " + ", ".join(f"{c['name']} {len(c['frames'])}f@{c['fps']:g}fps" for c in clips))
+    say(f"{kind} '{name}': {nf} facing(s){' (5 rendered + mirrored)' if mirror else ''}, cell {cw}x{ch}, ground point {anchor}")
+    for c in clips:
+        if c["action"] is not None:
+            say(f"clip {c['name']}: {len(c['frames'])} frames @ {c['fps']:g} fps{', loop' if c['loop'] else ''}"
+                f"{', moves' if c['moves'] else ''}, samples source frames {fmt_frames(c['frames'])}"
+                f" (frames: {c['where']['frames']}, fps: {c['where']['fps']}); keyed on {fmt_frames(c['keys'])}")
     pixel = prof.style == "pixel"
     with_team = has_team()
+    TEAM_PARTS[:] = find_team_parts()
+    if with_team:
+        check_team_material()
     tmp = tempfile.mkdtemp(prefix="craft-sprites-")
     objs = [o for o in bpy.data.objects if o.type in GEOM and o is not None]
     ground = setup_render(prof, cell, anchor, tmp)
@@ -1042,7 +1408,7 @@ def main():
     if prof.shadow == "separate":
         write_png(os.path.join(out, name + ".shadow.png"), sheet_of(shadow))
         files.append(name + ".shadow.png")
-    stride = run_checks(prof, clips, nf, names, raw, sil, with_team)
+    stride = run_checks(prof, clips, nf, names, raw, sil, with_team, cell, anchor)
     frames_json, animations = {}, {}
     ax, ay = anchor
     for s, (ci, k) in enumerate(strips):
@@ -1059,7 +1425,7 @@ def main():
     meta_clips = {}
     for c in clips:
         meta_clips[c["name"]] = {"frames": len(c["frames"]), "fps": c["fps"], "loop": c["loop"],
-                                 "source_frames": c["frames"], "standing": c["standing"]}
+                                 "source_frames": c["frames"], "standing": c["standing"], "moves": c["moves"]}
         if c["name"] in stride:
             meta_clips[c["name"]]["speed_m_s"] = round(stride[c["name"]], 3)
             meta_clips[c["name"]]["speed_tiles_s"] = round(stride[c["name"]] / prof.tile_m, 3)
@@ -1081,6 +1447,7 @@ def main():
     files.append(name + ".json")
     # previews: the agent's (stills) and the person's (rings for the gifs)
     pv = os.path.join(out, "preview")
+    sheet_colour = colour
     if prof.shadow == "separate":  # the previews show what the game draws: the sprite over its shadow
         colour = {k: over(v, shadow[k]) for k, v in colour.items()}
     gifs = []
@@ -1091,15 +1458,33 @@ def main():
             d = os.path.join(pv, f".frames-{clip['name']}")
             ring_frames(prof, clip, ci, nf, colour, anchor, cell, d)
             gifs.append({"clip": clip["name"], "frames": d, "fps": clip["fps"], "gif": os.path.join(pv, clip["name"] + ".gif")})
-    write_png(os.path.join(pv, "game.png"), game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint))
+    ci = next((i for i, c in enumerate(clips) if c["standing"]), 0)
+    extra = []
+    slot = prof.tile_px if nf > 1 else max(prof.tile_px, cell[0])
+    if with_team:
+        extra.append(("team colours: sheet times colour where the mask is red",
+                      team_row(prof, sheet_colour, team, shadow, ci, nf, anchor, cell, slot)))
+    else:
+        notes.append("no material named Team, so no team-colour row in game.png")
+    if others:
+        own = {"meta": craft_meta, "cell": lambda k: (sheet_colour[(ci, 0, k)], team[(ci, 0, k)] if with_team else None,
+                                                       shadow[(ci, 0, k)] if prof.shadow == "separate" else None)}
+        things = scene_things(prof, own, others)
+        who = " + ".join([name] + [a["meta"]["id"] for a in others])
+        extra.append((f"scene: {who}, shadows first then sprites by ground y; teams cycle red, blue, yellow",
+                      scene_view(prof, things)))
+    write_png(os.path.join(pv, "game.png"), game_view(prof, kind, clips, nf, names, colour, cell, anchor, footprint, extra))
     files.append("preview/game.png")
+    if picks:
+        write_png(os.path.join(pv, "zoom.png"), zoom_view(prof, picks, clips, nf, names, colour, sil, anchor))
+        files.append("preview/zoom.png")
     times["pack and previews"] = time.time() - t
     say("timings: " + ", ".join(f"{k} {v:.1f}s" for k, v in times.items()) + f"; {total * nf} frames, total {time.time() - T0:.1f}s")
     return finish({"files": files, "gifs": gifs}, kind, name, out)
 
 
 def finish(info, kind, name, out):
-    lines = [f"sprites: {name} ({kind}) -> {out}"]
+    lines = [f"sprites: {name} ({kind}) -> {spec.get('out_label') or out}"]
     for title, items in (("ERRORS", errors), ("warnings", warns), ("notes", notes)):
         if items:
             lines.append(f"{title} ({len(items)}):")
