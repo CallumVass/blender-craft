@@ -73,10 +73,6 @@ STYLES = {  # preset -> overrides of PAINT; "rendered" is not painted at all: th
     "painted": {},
     "pixel": {"ss": 1, "flat": 1.0, "ambient": 0.1, "soft": 0.0, "spec": 1.0, "rim": 0.8,
               "grain": {"ragged": 0.1, "tone": 0.0, "size": 2.0, "mode": "dither"}},
-    "gouache": {"bands": 4, "snap": 1, "flat": 0.5, "ambient": 0.16, "rim": 0.4, "spec": 0.5, "gain": 1.15,
-                "shadow": {"hue": 270, "shift": 38, "value": 0.6, "sat": 1.25}, "light": {"hue": 48, "shift": 24, "value": 1.1, "sat": 1.0},
-                "lines": {"sel": 1.0, "dark": 0.5, "sat": 1.2, "heavy": 0.0, "lit": 0.1, "inner": 0.45, "folds": 0.0},
-                "grain": {"ragged": 0.16, "tone": 0.13, "size": 3.0, "stroke": 3.0, "mode": "brush"}},
 }
 AZIMUTH = 45.0  # camera azimuth (as in scene.orbit_point): the camera stands at +X, -Y, looking at the origin
 SNAP = 8  # cells and anchors are multiples of this many px
@@ -98,9 +94,10 @@ class Profile:
     # Ink: lines between parts and round the silhouette. thickness in whole px; inner False keeps only the
     # outer outline (small pixel-art sprites, where inner lines fill thin limbs).
     outline: dict = field(default_factory=lambda: {"on": True, "thickness": 1.0, "color": "#1a0f08", "inner": True})
-    # "rendered": the lit, denoised render with ink; "painted", "pixel", "gouache": repainted in flat hue-shifted tones
-    # with coloured lines (see PAINT). `paint` changes single knobs of the style's preset: {"bands": 2}.
-    style: str = "rendered"
+    # "painted" (AoE2/Commandos) and "pixel" (Dead Cells): repainted in flat hue-shifted tones
+    # with coloured lines (see PAINT); "rendered": the lit, denoised render with ink, which reads as CG. `paint`
+    # changes single knobs of the style's preset: {"bands": 2}.
+    style: str = "painted"
     shadow: str = "baked"  # "baked" into the colour sheet, or "separate" in <id>.shadow.png
     shadow_opacity: float = 0.5  # how dark the shadow is where it falls (black at this alpha), baked or separate
     paint: dict = field(default_factory=dict)

@@ -11,7 +11,7 @@ that from one Cycles render per frame, read from a multilayer EXR:
   stay on the surface as parts move, so the grain doesn't swim) and `team` (1 on Team materials).
 
 Everything is numpy and deterministic: the same pass in gives the same pixels out, for every frame and facing.
-Settings are `iso.paint_settings(profile)`: a style preset (`painted`, `pixel`, `gouache`) plus the profile's
+Settings are `iso.paint_settings(profile)`: a style preset (`painted`, `pixel`) plus the profile's
 `paint` overrides. Painting happens at `ss` times the cell's size, then averages down with a crisp alpha.
 """
 

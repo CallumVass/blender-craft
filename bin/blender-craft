@@ -522,9 +522,9 @@ HELP = {
                          sun {azimuth 315, elevation 55}, look {look "AgX - Punchy", exposure 0.5},
                          outline {on, thickness 1.0, color}, shadow baked|separate, shadow_opacity 0.5,
                          variants 1 (tiles), clips {name: {frames, fps, loop, moves}}, and the look:
-                         style rendered|painted|pixel|gouache: the lit render, or repainted from its passes in
-                         flat hue-shifted tones with coloured lines (painted: AoE2/Commandos; pixel: Dead
-                         Cells, hard pixels and `colors` 24 shared; gouache: soft bands, brush grain, few lines).
+                         style painted|pixel|rendered: repainted from the render's passes in flat hue-shifted
+                         tones with coloured lines (painted, the default: AoE2/Commandos; pixel: Dead Cells, hard
+                         pixels and `colors` 24 shared), or the plain lit render (reads as CG).
                          paint {bands, ss, soft, flat, turn, lines {...}, rim, spec, grain {...}, snap, ...}
                          changes single knobs of the style (references/sprites.md lists them)
   --clips walk,idle      which actions, in this order (default: all, by name)

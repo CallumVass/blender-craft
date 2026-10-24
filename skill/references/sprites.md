@@ -27,7 +27,7 @@ every asset of a game is rendered with one `sprites.json`, decided once and kept
 | `sun` | azimuth 315, elevation 55 | where the light is in the picture: 0 up, 90 right, 315 upper left |
 | `look` | `AgX - Punchy`, exposure 0.5 | colour management |
 | `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette (the painted styles draw it in the part's own darkened colour) |
-| `style` | `rendered` | the look: `rendered`, `painted`, `pixel` or `gouache`, see Looks |
+| `style` | `painted` | the look: `painted`, `pixel` or `rendered`, see Looks |
 | `paint` | none | knobs that change the style's preset, see Looks |
 | `shadow` | `baked` | or `separate`; `shadow_opacity` 0.5 |
 | `variants` | 1 | tiles per `--tile` render, see Tiles |
@@ -232,10 +232,9 @@ game uses the same one.
 
 | `style` | What it is |
 | --- | --- |
-| `rendered` (default) | the lit, denoised, anti-aliased render with ink: smooth, physically based |
-| `painted` | 3 flat hue-shifted tones, sel-out lines, lit-edge pixel, specular dots, brush grain, one-pixel anti-aliasing: the AoE2 / Commandos target |
+| `painted` (default) | 3 flat hue-shifted tones, sel-out lines, lit-edge pixel, specular dots, brush grain, one-pixel anti-aliasing: the AoE2 / Commandos target |
 | `pixel` | Dead Cells: painted at 1x, no anti-aliasing, dithered tone edges, hard shadows, one `colors`-colour palette (24) shared by the asset. Use a smaller tile (32-48 px) and simpler models for it |
-| `gouache` | 4 tones, paler and warmer, thin light lines, strong brush grain that mottles the colour: an illustrated look |
+| `rendered` | the lit, denoised, anti-aliased render with ink: smooth and physically based, so it reads as a 3D render |
 
 The painted styles replace the model, mask and ink renders with one Cycles render per frame that writes a
 multilayer EXR (colour, normals, part ids, the key light alone, glossy, and the Team material as an AOV).

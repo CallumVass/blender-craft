@@ -126,8 +126,9 @@ motion. Read `references/animation.md` before animating anything.
 For a 2D game with pre-rendered 3D art (Commandos, Age of Empires 2, Rise of Nations): build the model with the
 kit, `blender-craft sprites build.py`, read `preview/clip-*.png` and `preview/game.png`, fix the script, repeat.
 One `sprites.json` profile per game fixes the camera, scale, light, outline, facings and look, so every asset matches;
-`style` is `rendered` (the lit render, reads as CG), or `painted`, `pixel`, `gouache`: repainted from the render's passes
-in flat hue-shifted tones with coloured sel-out lines, a lit edge and brush grain, like hand-made sprites;
+`style` is `painted` (the default, AoE2 / Commandos) or `pixel` (Dead Cells): repainted from the render's passes
+in flat hue-shifted tones with coloured sel-out lines, a lit edge and grain, like hand-made sprites (`rendered`
+keeps the plain render, which reads as CG);
 units turn through 8 facings, each action is a clip, buildings and tiles render once on the tile grid, and the
 command checks cropping, the ground point, feet sliding and the team mask, and prints the game speed that
 matches a walk and the source frames each clip samples (`iso.clip(...)` in the script sets a clip's frames, fps
