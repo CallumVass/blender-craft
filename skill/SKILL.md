@@ -34,7 +34,7 @@ blender-craft live build.py                   # code for the Blender MCP to run 
 
 Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-craft/kit/craft/`, read the
 module docstrings): `scene` (reset, camera, parent, bounds, points, turn), `mesh` (box, cylinder, lathe, sweep, extrude,
-loft, stone, plank, handmade, bend, twist, finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
+loft, stone, plank, handmade, bend, twist, drape, banner, sack, finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
 emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake, bake_clips),
 `rig` (armature, axes, biped, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
 still), `iso` (the game's sprite profile, clip settings, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
@@ -50,7 +50,8 @@ Work in this order, and `look` after every step. Don't move on while the current
    grey, no detail. `look` it: the silhouette and proportions must read from the hero view alone. Most of
    "good looking" is decided here; fix proportions now, not after texturing.
 3. **Form:** the medium shapes (lips, bands, panels, handles, overhangs), then `mesh.handmade()` on anything that
-   should look shaped by hand (a lean, a wobble; `references/modelling.md`, Hand-made shapes), then `mesh.finish()` on every
+   should look shaped by hand (a lean, a wobble; `references/modelling.md`, Hand-made shapes), cloth as `mesh.drape` / `banner`
+   (sag, folds, a scalloped hem, stripes) rather than bent boxes, then `mesh.finish()` on every
    hard-surface part so edges catch light. Check the clay tile: it should look good with no materials.
 4. **Materials:** `mat.pbr` with real albedo, then `vary()` on everything and `wear()` or `bumps()` where it
    fits. Image textures from Poly Haven for stone, wood, ground and fabric that must look real.

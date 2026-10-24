@@ -3,7 +3,8 @@
 Every builder returns a linked object whose origin is where `at` puts it. `base=True` (the default for
 things that stand on something) puts the origin at the bottom centre, so z=0 is the ground. Raw
 primitives look like programmer art; call `finish()` on hard-surface parts so their edges catch light, and
-`handmade()` before it on anything that should look shaped by hand (a lean, a wobble, uneven corners).
+`handmade()` before it on anything that should look shaped by hand (a lean, a wobble, uneven corners). Cloth
+(`drape`, `banner`) and sacks (`sack`) are built, folded and given thickness for you.
 """
 
 import math
@@ -768,6 +769,199 @@ def plank(name, a, b, width=0.15, thick=0.04, seed=0, mat=None, coll=None, norma
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     obj = _obj(name, bm, (a + b) / 2, coll, mat)
     return _turn(obj, _frame(a, b, normal, "normal"))
+
+
+# ---------------------------------------------------------------- cloth
+#
+# A sheet is a grid of points whose positions a function gives; `_sheet` turns it into a smooth, thick mesh with
+# stripes as material slots. Folds and hems are low-frequency on purpose: the painted sprite style turns shading into
+# flat bands, and fine ripples or a fine ragged edge come out as speckle.
+
+HEMS = ("straight", "scallop", "points", "ragged", "swallow", "pennant")
+
+
+def _s(x):
+    """0 at both ends, 1 in the middle (a parabola): how much a line pinned at its ends has sagged."""
+    return 4 * x * (1 - x)
+
+
+def _waves(width, seed):
+    """A smooth 0..1 -> about -1..1 function of the position across the cloth: a few wide soft folds (one per half
+    metre or so, never narrower), each its own size and spacing."""
+    rnd = random.Random(seed)
+    n = max(2.0, width / 0.55)
+    parts = [(n * rnd.uniform(0.85, 1.2), rnd.uniform(0, 2 * math.pi), 1.0),
+             (n * rnd.uniform(0.4, 0.6), rnd.uniform(0, 2 * math.pi), 0.6)]
+    total = sum(a for _, _, a in parts)
+    return lambda u: sum(a * math.sin(2 * math.pi * f * u + p) for f, p, a in parts) / total
+
+
+def _hem_profile(kind, cells, seed):
+    """How far down a hem reaches at `u` across the cloth, 0 (the notch) to 1 (the tip), for `cells` repeats."""
+    rnd = random.Random(seed + 7)
+    teeth = [rnd.uniform(0.35, 1.0) for _ in range(cells)]
+
+    def f(u):
+        k = min(int(u * cells), cells - 1)
+        x = u * cells - k
+        tri = 1 - abs(2 * x - 1)
+        if kind == "scallop":
+            return math.sqrt(max(0.0, 1 - (2 * x - 1) ** 2))
+        if kind in ("points", "pennant"):
+            return tri
+        if kind == "swallow":
+            return abs(2 * x - 1) ** 1.5
+        if kind == "ragged":
+            return teeth[k] * (0.45 + 0.55 * tri)
+        return 1.0
+    return f
+
+
+def _columns(width, stripes, hem, hem_width):
+    """(hem cells, columns) across a sheet `width` wide: a whole number of hem cells and of stripes, with enough
+    columns per cell to draw its curve, so stripe edges and notches fall on grid lines."""
+    if hem in ("scallop", "points", "ragged"):
+        cells = max(1, round(width / stripes / hem_width)) * stripes if stripes > 1 else max(1, round(width / hem_width))
+    else:
+        cells = 1  # one fork or point, or a straight edge
+    unit = cells * stripes // math.gcd(cells, stripes)
+    per = max(6 if hem and hem != "straight" else 1, math.ceil(width / 0.07 / unit))
+    return cells, unit * per
+
+
+def _sheet(name, cols, rows, point, toward, stripes, thick, mat, coll, at):
+    """A (cols x rows) grid mesh through `point(i, j)` (i across, j down), its front (the normals) toward the direction
+    `toward`, `thick` of real thickness behind it, smooth-shaded with the rim kept sharp and `stripes` (materials,
+    count) as material slots, one stripe per `cols // count` columns."""
+    bm = bmesh.new()
+    grid = [[bm.verts.new(point(i, j) - at) for i in range(cols + 1)] for j in range(rows + 1)]
+    faces = []
+    for j in range(rows):
+        for i in range(cols):
+            faces.append(bm.faces.new((grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i])))
+    bm.normal_update()
+    if sum(f.normal.dot(toward) * f.calc_area() for f in faces) < 0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    if stripes:
+        mats, count = stripes
+        for i, f in enumerate(faces):
+            f.material_index = (i % cols) * count // cols % len(mats)
+    obj = _obj(name, bm, at, coll, None)
+    if stripes:
+        for m in stripes[0]:
+            obj.data.materials.append(m)
+    elif mat is not None:
+        assign(obj, mat)
+    if thick > 0:
+        solidify(obj, thick)
+        apply(obj)
+    obj.data.shade_smooth()
+    obj.data.set_sharp_from_angle(angle=math.radians(50))
+    return obj
+
+
+def drape(name, corners, sag=0.15, folds=0.05, hem=None, seed=0, thick=0.02, mat=None, coll=None, stripes=None,
+          hem_depth=0.25, hem_width=0.2, edge=0.3):
+    """A sheet of cloth over four points, sagging between them under gravity, with soft folds and a real thickness:
+    an awning or canopy on posts, a tarp, a tent fly, a market-stall roof. `corners` are four points in order round
+    the sheet (a, b, c, d); the hem is the free edge c-d, hanging down from it.
+
+    `sag` is how far the middle drops (m; negative billows up, like a sail), `edge` the share of it the edges droop
+    by between the corners (0 for edges held straight by rails), `folds` the depth of the soft folds that run from
+    the supports to the hem (m; 0.03-0.08 reads at game scale; one a half-metre, so they stay wide).
+    `hem` shapes the free edge as a valance of `hem_depth` m: "straight", "scallop" (rounded flaps about `hem_width`
+    wide), "points", "ragged" (uneven teeth); `None` leaves the cloth to end at c-d.
+    `stripes` = (materials, count) paints `count` stripes across the sheet (a-b) from the materials in turn, as
+    material slots of one mesh: right for Blender renders and sprites (a stripe is as wide as a scallop, so they
+    line up). Roblox wants one material per mesh: split the mesh by material there. `seed` varies the folds;
+    `thick` m is the cloth's thickness. A banner pinned to a bar is `banner`."""
+    a, b, c, d = (Vector(p) for p in corners)
+    width, length = ((b - a).length + (c - d).length) / 2, ((d - a).length + (c - b).length) / 2
+    centre = (a + b + c + d) / 4
+    count = stripes[1] if stripes else 1
+    if hem not in (None, *HEMS):
+        raise ValueError(f"hem {hem!r}: one of {HEMS} or None")
+    cells, cols = _columns(width, count, hem, hem_width)
+    rows_sheet = max(8, math.ceil(length / 0.07))
+    rows_hem = max(5, math.ceil(hem_depth / 0.06)) if hem else 0
+    normal = (b - a).cross(d - a).normalized()
+    if normal.z < 0:
+        normal = -normal
+    wave, reach = _waves(width, seed), _hem_profile(hem or "straight", cells, seed)
+    ridge = lambda u: wave(u) * min(1.0, u / 0.07, (1 - u) / 0.07) ** 0.5
+
+    def on_sheet(u, v):
+        p = (a + (b - a) * u).lerp(d + (c - d) * u, v)
+        p.z -= sag * (_s(u) * _s(v) + edge * (_s(u) * (1 - _s(v)) + _s(v) * (1 - _s(u))))
+        grow = _smooth01(v / 0.4)  # held on the rail at v = 0, free to fold toward the hem
+        return p + normal * (folds * ridge(u) * grow)
+
+    def point(i, j):
+        u = i / cols
+        if j <= rows_sheet:
+            return on_sheet(u, j / rows_sheet)
+        edge_p, back = on_sheet(u, 1.0), on_sheet(u, 1 - 1 / rows_sheet)
+        out = (edge_p - back).normalized()
+        low = hem_depth * (0.3 + 0.7 * reach(u) if hem in ("scallop", "points", "ragged") else reach(u) if hem in ("swallow", "pennant") else 1.0)
+        t = (j - rows_sheet) / rows_hem
+        pos, step = edge_p, low / rows_hem
+        for k in range(j - rows_sheet):  # curl from the cloth's slope to straight down, in `step`s
+            w = _smooth01(((k + 0.5) / rows_hem) * low / (0.45 * hem_depth))
+            pos = pos + ((1 - w) * out + w * Vector((0, 0, -1))).normalized() * step
+        side = Vector((out.x, out.y, 0))
+        side = side.normalized() if side.length > 1e-6 else Vector((0, 0, 0))
+        return pos + side * (folds * ridge(u) * (0.6 + 0.4 * t))
+
+    return _sheet(name, cols, rows_sheet + rows_hem, point, Vector((0, 0, 1)), stripes, thick, mat, coll, centre)
+
+
+def banner(name, a, b, length, folds=0.04, swing=4.0, hem="straight", hem_depth=0.3, seed=0, thick=0.015, mat=None,
+           coll=None, stripes=None):
+    """Cloth hung from a bar between points `a` and `b` (its top edge) down `length` m: a banner, flag, curtain, hanging
+    sign cloth, pennant. It hangs with soft folds and a little swing: the bottom lags out of the plane by `swing`
+    degrees (positive toward the side the cloth faces). Face it so `a` is on the viewer's left: the front then looks
+    toward -Y for a bar along +X. `hem` cuts the bottom: "straight", "swallow" (forked tail), "pennant" (a point), "scallop",
+    "points", "ragged", each reaching up by `hem_depth` m at its notches. `stripes`, `folds` and `seed` are as
+    in `drape`. The bar itself is yours to model, a little above the top edge."""
+    a, b = Vector(a), Vector(b)
+    width = (b - a).length
+    side = (b - a).normalized()
+    front = Vector((0, 0, -1)).cross(side).normalized()  # the face that looks at the viewer
+    if hem not in HEMS:
+        raise ValueError(f"hem {hem!r}: one of {HEMS}")
+    count = stripes[1] if stripes else 1
+    cells, cols = _columns(width, count, hem, 0.25)
+    rows = max(10, math.ceil(length / 0.07))
+    wave, reach = _waves(width, seed), _hem_profile(hem, cells, seed)
+    sway = math.radians(swing)
+
+    def point(i, j):
+        u, v = i / cols, j / rows
+        shortest = 1 - hem_depth / length * (1 - reach(u)) if hem != "straight" else 1.0
+        y = v * length * shortest  # how far down this column's cloth reaches
+        s = y / length  # the hang turns from straight down at the bar to `swing` degrees out at the bottom
+        drop, out = y * (1 - sway ** 2 * s * s / 6), sway * y * s / 2
+        fold = folds * wave(u) * min(1.0, u / 0.06, (1 - u) / 0.06) ** 0.5 * _smooth01(y / (0.3 * length))
+        return a + (b - a) * u + Vector((0, 0, -drop)) + front * (out + fold)
+
+    return _sheet(name, cols, rows, point, front, stripes, thick, mat, coll, (a + b) / 2)
+
+
+def sack(name, size=(0.4, 0.3, 0.55), seed=0, mat=None, coll=None, at=(0, 0, 0)):
+    """A filled grain or flour sack standing on its base: slumped belly, a pinched tied neck and a ruffle of cloth
+    above it, a lean and lumps. `size` is its width, depth and height; origin at the bottom centre. A tie of
+    rope round the neck is a thin `torus` on it. Different `seed`s give each sack its own slump."""
+    w, d, h = size
+    rnd = random.Random(seed)
+    sections = [(0, 0.82 * w, 0.78 * d, 0.9), (0.25, 1.0 * w, 1.0 * d, 0.95), (0.5, 0.96 * w, 0.95 * d, 0.95),
+                (0.68, 0.74 * w, 0.72 * d, 1), (0.8, 0.44 * w, 0.42 * d, 1), (0.87, 0.22 * w, 0.21 * d, 1),
+                (0.945, 0.46 * w, 0.4 * d, 1), (1, 0.4 * w, 0.3 * d, 0.9)]
+    obj = loft(name, (0, 0, 0), (0, 0, h), sections, segments=16, mat=mat, coll=coll)
+    obj.location = at
+    handmade(obj, 0.8, seed + 1)
+    bend(obj, rnd.uniform(5, 11) * rnd.choice((-1, 1)), "Y")  # the slump: the top tips over
+    obj.data.shade_smooth()
+    return obj
 
 
 def uv(obj, angle=66, margin=0.02):
