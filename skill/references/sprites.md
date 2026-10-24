@@ -112,6 +112,8 @@ bevels say "program" however the tones are drawn.
 - **Cloth** (awnings, tarps, banners, tents) is `mesh.drape` / `mesh.banner`: it sags, folds softly and has a scalloped or ragged hem,
   with `stripes=` as material slots, and its wide folds survive the painted bands (see `modelling.md`; `examples/iso_stall.py` has an awning, a skirt and sacks). Other figures than the 1.8 m adult
   (a child, a dwarf) are `rig.biped(build=...)` sized with `rig.measure`, not a scaled adult: `iso_soldier.py` at the top.
+  At 47 px an adult, builds read by silhouette and kit, not proportions: give a child, dwarf or giant a telling prop or shape (a beard, a
+  smaller or bigger weapon, a hunch, a wide stance) and compare them side by side with `sprites --with`.
 - **Chunky, exaggerated silhouettes:** bigger hands, boots and heads than real, a thick bow, overhangs and
   steps that stick out. The silhouette is most of what a sprite says at 47 px.
 - **Colour-designed materials:** choose a local colour for every part, not a default grey: 6-8 colours for a

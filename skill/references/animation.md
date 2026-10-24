@@ -88,7 +88,7 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
 - **Any height and build.** `build=` is `"adult"` (the default, exactly the 1.8 m skeleton scaled), `"child"` (height 1.1-1.3: head over a
   quarter of it, short legs, short arms), `"dwarf"` (about 1.4: short legs, broad torso, big head and hands) or `"heroic"` (long
   legs, broad shoulders), or a dict of ratios (fractions of height; `rig.BUILDS["adult"]` lists them) laid over a preset:
-  `build={"build": "child", "head_size": 0.3}`. Bone names and hierarchy never change, so `rig.legs`, clips and exporters work on
+  `build={"build": "child", "head_size": 0.3}`. For 2D sprites, builds read by silhouette and kit more than proportions (`references/sprites.md`). Bone names and hierarchy never change, so `rig.legs`, clips and exporters work on
   every build. Don't hardcode a 1.8 m figure's metres into the parts: `m = rig.measure(arm)` (or `rig.measure(height=, build=)`
   before the rig exists, to place extra bones) gives the height, head, shoulder and hip width, chest and pelvis sizes, each limb
   segment's `length` and suggested `thick`ness, hand and boot sizes, and heights (`m.z.hip`, `m.z.neck`...). Thicknesses and
