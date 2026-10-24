@@ -46,7 +46,8 @@ Example: `examples/roblox_crate.py`. Uploading, loading and colouring in game: s
 - **Units.** 1 Blender unit = 1 stud, scene unit system None (the preset sets it). Model in metres as usual; the
   preset converts at 1 stud = 0.28 m (exporter `global_scale` 1/0.28 with "FBX Units Scale", baked into the
   vertices, object scale stays 1). A script that models in studs passes `--studs`: nothing is converted.
-  A player is about 5 studs tall.
+  A player is about 5 studs tall, so in metres a 1.8 m human comes in at 6.4 studs; model a character meant to
+  match the default avatar about 1.4 m tall.
 - **Axes and pivot.** Forward Z, Up Y, space transform baked: Blender (x, y, z) becomes Roblox (-x, z, y). The
   front (-Y) lands on Roblox -Z (LookVector), the model's left (+X) on Roblox -X. The scene origin is the pivot:
   centre the model on it in X and Y with its lowest point at z = 0.
@@ -61,7 +62,10 @@ Example: `examples/roblox_crate.py`. Uploading, loading and colouring in game: s
 - **Anchors.** An empty named `anchor_<name>` is not exported; `parts.json` gets `anchors.<name>` =
   `{pos, normal}` in Roblox studs from the pivot. The normal is the empty's +Z: rotate the empty to aim it.
 - **Rigs.** A scene with an armature exports as a skinned rig, nothing moved: leaf bones off, animation baked, the
-  bones and clip listed in `parts.json`. Roblox takes one animation per FBX, so with several clips pass
+  bones and clip listed in `parts.json`. Roblox only moves skinned meshes with bones: parts on bones by
+  `rig.attach` import as a heap of Motor6Ds from a root, so the preset skins them for you (each part weighted fully
+  to its bone, joined into one mesh per material, named `<armature>_<material>`). Bone names are kept as they
+  are (`upper_arm.L`). Size and the re-import check use the rest pose. Roblox takes one animation per FBX, so with several clips pass
   `--clip walk` once per clip. Checked: armature at location 0, rotation 0, scale 1, root bone at the origin,
   at most 4 influences per vertex, no unbaked constraints or IK. An avatar or R15 NPC needs Roblox's exact
   bones (`Root` > `HumanoidRootNode` > `LowerTorso` ..., 15 meshes `<Part>_Geo`, an I, A or T pose); the
@@ -83,8 +87,11 @@ mesh, textures to 4096, one UV set in 0-1 ([texture-specifications](https://crea
 Rigged meshes import as `Bone`s; R15 is for avatars; an NPC can be one rigged mesh (R1) without R15's animation
 options ([rigging](https://create.roblox.com/docs/art/modeling/rigging), [R15](https://create.roblox.com/docs/avatar/character-bodies/specifications)).
 From toy-factory's practice, not the docs: FBX material colours dropped, Neon for glow, the FBX unit header ignored
-(so the scale is baked), part origins as Motor6D joints, prop budgets of 1-6k triangles. Not tested in Studio: a
-skinned rig's bone orientation and clip, and a multi-take FBX (hence one `--clip`). glTF would import too; the
+(so the scale is baked), part origins as Motor6D joints, prop budgets of 1-6k triangles. Checked in Studio
+(2026-10-24): every part arrives #a3a2a5 Plastic, so colour from `parts.json` is needed; Neon set from code glows
+in the dark and reads as flat colour in daylight; `examples/walker.py` skinned imports with all 20 bones, upright,
+front on -Z, `.L` on -X, and its walk (uploaded as an Animation from the same FBX) plays and loops. Not tested: a
+multi-take FBX (hence one `--clip`). glTF would import too; the
 preset writes FBX only.
 
 ## Sprites for a 2D game

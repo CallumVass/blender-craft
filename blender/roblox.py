@@ -179,6 +179,50 @@ def prepare_static(parts):
         ob.animation_data_clear()
 
 
+def skin_attached(arms, objs):
+    """Roblox imports bone-parented parts (rig.attach) as a heap: no bones, the parts on flat Motor6Ds from a root,
+    poses matching no part. Turn them into real skinning: modifiers applied at the rest pose, one vertex group
+    (the bone) at full weight, an Armature modifier, joined into one mesh per material (one colour each, named
+    <armature>_<material>). Returns the new mesh list in place of the attached parts and a note, or None."""
+    attached = [o for o in objs if o.type == "MESH" and o.parent in arms and o.parent_type == "BONE"]
+    if not attached:
+        return objs, None
+    keep = [o for o in objs if o not in attached]  # before the join removes objects
+    for a in arms:
+        a.data.pose_position = "REST"
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    groups = {}
+    for ob in attached:
+        arm, bone = ob.parent, ob.parent_bone
+        world = ob.matrix_world.copy()
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+        me.transform(world)
+        ob.modifiers.clear()
+        ob.parent, ob.parent_type = None, "OBJECT"
+        ob.data = me
+        ob.matrix_world = Matrix.Identity(4)
+        ob.vertex_groups.clear()
+        ob.vertex_groups.new(name=bone).add(list(range(len(me.vertices))), 1.0, "REPLACE")
+        mat = ob.active_material
+        groups.setdefault((arm, mat.name if mat else None), []).append(ob)
+    made = []
+    for (arm, mname), obs in groups.items():
+        first = obs[0]
+        if len(obs) > 1:
+            with bpy.context.temp_override(active_object=first, selected_editable_objects=obs):
+                bpy.ops.object.join()
+        first.name = f"{arm.name}_{mname or 'Part'}"
+        first.parent = arm
+        first.matrix_parent_inverse = arm.matrix_world.inverted()
+        mod = first.modifiers.new("Armature", "ARMATURE")
+        mod.object = arm
+        made.append(first)
+    note = (f"skinned {len(attached)} bone-parented parts (rig.attach) into {len(made)} meshes, one per material: "
+            "Roblox imports bone-parented parts as a heap of Motor6Ds, not a rig")
+    return keep + made, note
+
+
 def pick_clip(arms, name, die):
     """The one action to export. Roblox takes a single animation per file, so several need --clip."""
     acts = sorted((a for a in bpy.data.actions if anim_util.fcurves_of(a)), key=lambda a: a.name)
@@ -233,7 +277,7 @@ def raw_reimport(dest):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=dest, use_manual_orientation=True, axis_forward="Y", axis_up="Z",
                              global_scale=1.0)
-    out = {"parts": {}, "bones": 0, "actions": 0, "bad_transform": []}
+    out = {"parts": {}, "bones": 0, "actions": 0, "bad_transform": [], "skinned": 0}
     allp = []
     sc = bpy.context.scene
     if bpy.data.actions:  # at the clip's first frame, as the source was measured
@@ -248,6 +292,8 @@ def raw_reimport(dest):
         w = np.array(ob.matrix_world)
         pts = co.reshape(-1, 3) @ w[:3, :3].T + w[:3, 3]
         out["parts"][ob.name] = {"tris": sum(p.loop_total - 2 for p in ob.data.polygons), "n": len(pts)}
+        if any(m.type == "ARMATURE" for m in ob.modifiers) and ob.vertex_groups:
+            out["skinned"] += 1
         allp.append(pts)
         if any(abs(c - 1) > 1e-3 for c in ob.scale) or any(abs(c) > 1e-3 for c in ob.rotation_euler):
             out["bad_transform"].append(ob.name)
@@ -272,6 +318,11 @@ def run(spec, objs, die, size_text):
     arms = [o for o in objs if o.type == "ARMATURE"]
     act = None
     if arms:
+        objs, skinned = skin_attached(arms, objs)
+        if skinned:
+            print("export: " + skinned, flush=True)
+        for a in arms:  # measured at the rest pose: Roblox's bind pose, and what the re-import reads
+            a.data.pose_position = "REST"
         act = pick_clip(arms, spec.get("clip"), die)
         if act:
             use_clip(arms, act)
@@ -319,6 +370,8 @@ def run(spec, objs, die, size_text):
 
     if not arms:
         prepare_static(parts)
+    for a in arms:
+        a.data.pose_position = "POSE"
 
     bpy.ops.object.select_all(action="DESELECT")
     chosen = [o for o in objs if o.type in ("MESH", "ARMATURE") or (arms and o.type == "EMPTY"
@@ -368,6 +421,9 @@ def run(spec, objs, die, size_text):
         problems.append(f"parts {n_parts} -> {len(out['parts'])}")
     if out["bones"] != n_bones:
         problems.append("bones went missing" if out["bones"] else "the skeleton went missing")
+    if n_bones and out["skinned"] < len(out["parts"]):
+        problems.append(f"{len(out['parts']) - out['skinned']} of {len(out['parts'])} meshes are not skinned to the "
+                        "rig: Roblox only moves skinned meshes with bones")
     if clip_name and not out["actions"]:
         problems.append("the animation went missing")
     if sum(v["tris"] for v in out["parts"].values()) != total:

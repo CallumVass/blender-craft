@@ -28,15 +28,16 @@ def capsule(name, a, b, r0, r1=None):
     """A tapered capsule from point a to point b: the mannequin's limb segments."""
     r1 = r0 if r1 is None else r1
     length = (b - a).length
+    h0, h1 = min(r0, length / 2), min(r1, length / 2)  # a part wider than it is long gets flattened caps, not cut ones
     prof = [(0.0, 0.0)]
     for i in range(1, 7):  # rounded bottom cap
         t = i / 6 * math.pi / 2
-        prof.append((r0 * math.sin(t), r0 * (1 - math.cos(t))))
+        prof.append((r0 * math.sin(t), h0 * (1 - math.cos(t))))
     for i in range(1, 7):  # rounded top cap
         t = i / 6 * math.pi / 2
-        prof.append((r1 * math.cos(t), length - r1 + r1 * math.sin(t)))
+        prof.append((r1 * math.cos(t), length - h1 + h1 * math.sin(t)))
     prof.append((0.0, length))
-    part = mesh.lathe(name, [(r, z) for r, z in prof if z >= 0], segments=24, mat=wood)
+    part = mesh.lathe(name, prof, segments=24, mat=wood)
     part.data.shade_smooth()
     part.location = a
     part.rotation_euler = (b - a).to_track_quat("Z", "Y").to_euler()
@@ -51,10 +52,23 @@ def bone_ends(name, inset=0.0):
 
 
 SIZES = {  # bone: (radius at head, radius at tail)
-    "spine": (0.13, 0.15), "chest": (0.16, 0.1), "neck": (0.04, 0.04),
+    "neck": (0.04, 0.04),
     "upper_arm": (0.05, 0.04), "forearm": (0.04, 0.032), "hand": (0.035, 0.03),
     "thigh": (0.075, 0.055), "shin": (0.055, 0.04), "foot": (0.04, 0.035),
 }
+
+# The torso bones are short and wide (a 0.2 m chest is 0.3 m across), which a capsule can't do: loft them
+# through cross-sections instead (t along the bone, width, depth, roundness), each end tucked into the next.
+TORSO = {  # bone: (extend below head, extend above tail, sections)
+    "hips": (0.06, 0.02, [(0, 0.24, 0.16, 0.6), (0.45, 0.31, 0.19, 0.5), (1, 0.25, 0.16, 0.7)]),
+    "spine": (0.0, 0.02, [(0, 0.22, 0.15, 0.8), (0.5, 0.2, 0.14, 0.9), (1, 0.25, 0.16, 0.8)]),
+    "chest": (0.02, -0.03, [(0, 0.25, 0.17, 0.8), (0.6, 0.34, 0.2, 0.6), (1, 0.26, 0.15, 0.6)]),
+}
+for bname, (below, above, sections) in TORSO.items():
+    a, b = bone_ends(bname)
+    up = (b - a).normalized()
+    rig.attach(mesh.loft(bname.capitalize(), a - up * below, b + up * above, sections, segments=24, mat=wood),
+               arm, bname)
 
 parts = []
 for bname in [b.name for b in bones]:

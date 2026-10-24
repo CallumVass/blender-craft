@@ -70,7 +70,7 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
 ## Rigs
 
 - **Rigid parts** (`rig.attach(part, arm, bone)`): robots, mechs, armour, wooden toys, low-poly game units,
-  vehicles. Fast, exact, exports cleanly. Prefer it whenever the design allows. **After `attach`, the part's
+  vehicles. Fast, exact, exports cleanly (Roblox drops bone parenting, so `export --for roblox` turns them into skinning). Prefer it whenever the design allows. **After `attach`, the part's
   `.location` and `.rotation_euler` are no longer world values**: they are in the bone's frame, from its tail
   (a part at 1 m up on a bone ending at 1.5 m reads y = -0.5). Place it before attaching, with
   `rig.attach(part, arm, bone, at=(x, y, z), rot=(rx, ry, rz))`, or after with `rig.place(part, at=, rot=)`
