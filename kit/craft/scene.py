@@ -3,7 +3,10 @@
 import math
 
 import bpy
+import numpy as np
 from mathutils import Vector
+
+GEOM = {"MESH", "CURVE", "SURFACE", "META", "FONT"}
 
 
 def reset(fps=24, frames=(1, 48), name="craft"):
@@ -102,11 +105,12 @@ def orbit_point(target, distance, azimuth, elevation):
 
 
 def bounds(objects=None):
-    """World-space (min, max) corners of the evaluated meshes in `objects` (every visible mesh by default),
-    so modifiers and armature poses count."""
+    """World-space (min, max) corners of the evaluated meshes in `objects` (every visible mesh that renders
+    by default), so modifiers and armature poses count. Boxes of each object's own axes, so rotated parts
+    read a little larger than they are; `points()` is exact."""
     deps = bpy.context.evaluated_depsgraph_get()
     objects = objects or [o for o in bpy.context.scene.objects if o.type in ("MESH", "CURVE", "FONT")
-                          and o.visible_get()]
+                          and o.visible_get() and not o.hide_render]
     lo = Vector((math.inf,) * 3)
     hi = Vector((-math.inf,) * 3)
     for obj in objects:
@@ -116,3 +120,52 @@ def bounds(objects=None):
             lo = Vector(map(min, lo, p))
             hi = Vector(map(max, hi, p))
     return lo, hi
+
+
+def points(skip=None, cap=6000):
+    """World-space vertices (N x 3 numpy) of every mesh, curve and text object that renders, as the
+    depsgraph evaluates it right now (modifiers and armature poses count), thinned to about `cap` per
+    object with the extremes kept. `skip(object)` leaves an object out. Exact where `bounds()` is a box."""
+    chunks = []
+    for inst in bpy.context.evaluated_depsgraph_get().object_instances:
+        ob = inst.object
+        orig = ob.original
+        if ob.type not in GEOM or orig.hide_render or (skip is not None and skip(orig)):
+            continue
+        me = ob.to_mesh()
+        if me is not None and len(me.vertices):
+            co = np.empty(len(me.vertices) * 3, np.float32)
+            me.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            if len(co) > cap:
+                extra = np.stack([co.min(0), co.max(0)])
+                co = np.concatenate([co[::len(co) // cap + 1], extra])
+            m = np.array(inst.matrix_world)
+            chunks.append(co @ m[:3, :3].T + m[:3, 3])
+        ob.to_mesh_clear()
+    return np.concatenate(chunks) if chunks else np.zeros((0, 3), np.float32)
+
+
+def fit_view(pts, azimuth, elevation, lens=50.0, sensor=36.0, aspect=4 / 3, fill=0.8):
+    """Where to put a camera so `pts` (N x 3) fill `fill` of the frame from `azimuth`/`elevation` (as in
+    orbit_point), centred. Returns (target, distance): aim at `target` from `distance` away. `lens` and
+    `sensor` (horizontal, mm) as on the camera; `aspect` is width / height. The frame is fitted on the
+    projected points, so perspective counts."""
+    a, e = math.radians(azimuth), math.radians(elevation)
+    d = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))  # target -> camera
+    fwd = -d
+    right = fwd.cross(Vector((0, 0, 1))).normalized()
+    up = right.cross(fwd).normalized()
+    P = np.asarray(pts, np.float64)
+    dn, rn, un = np.array(d), np.array(right), np.array(up)
+    kx = 2 * lens / sensor
+    ky = kx * aspect
+    target = (P.min(0) + P.max(0)) / 2
+    for _ in range(5):  # re-centre on the projected extent a few times: it moves as the distance does
+        rel = P - target
+        x, y, dz = rel @ rn, rel @ un, rel @ dn
+        D = max((kx * np.abs(x) / fill + dz).max(), (ky * np.abs(y) / fill + dz).max(), 1e-3)
+        depth = D - dz
+        nx, ny = kx * x / depth, ky * y / depth
+        target = target + rn * (nx.max() + nx.min()) / 2 * D / kx + un * (ny.max() + ny.min()) / 2 * D / ky
+    return Vector(target), float(D)

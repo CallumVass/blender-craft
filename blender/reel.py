@@ -1,18 +1,24 @@
-"""`blender-craft reel`: a build script as a short film for a person to watch. The studio light, a
-camera that drifts slowly round the subject, the whole motion kept in frame, the longest clip looped.
+"""`blender-craft reel`: a build script as a short film for a person to watch. The studio light on a soft grey
+sweep, a camera that drifts slowly round the subject, the whole motion kept in frame, the longest clip looped.
 
-Run by the CLI as a user script: argv is [script, frames folder, loops, width, height, engine].
+The camera starts at azimuth `az` (default +40, look's hero side: the model's left, +X) and eases toward the
+front, so the side a wave or a logo is on in `look` is the side the film shows.
+
+Run by the CLI as a user script: argv is [script, frames folder, loops, width, height, engine, az].
 """
 
+import math
 import runpy
 import sys
 
 import bpy
+import numpy as np
+from mathutils import Vector
 
-from craft import light, render, scene
+from craft import anim, light, render, scene
 
 script, folder_out, loops = sys.argv[1], sys.argv[2], int(sys.argv[3])
-width, height, engine = int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
+width, height, engine, az = int(sys.argv[4]), int(sys.argv[5]), sys.argv[6], float(sys.argv[7])
 runpy.run_path(script, run_name="__main__")
 sc = bpy.context.scene
 
@@ -20,46 +26,42 @@ sc = bpy.context.scene
 acts = [a for a in bpy.data.actions if a.users or a.use_fake_user]
 lo, hi = max((a.frame_range for a in acts), key=lambda r: r[1] - r[0]) if acts else (1, 48)
 lo, hi = int(lo), int(hi)
-frames = [lo + i % (hi - lo + 1) for i in range((hi - lo + 1) * loops)]
 # Loop frames run on in time, so Cycles modifiers carry the clip: play frames lo .. lo + n - 1.
-frames = list(range(lo, lo + len(frames)))
+frames = list(range(lo, lo + (hi - lo + 1) * loops))
 
-# Frame on the whole motion, not just the first pose.
-lows, highs = [], []
-for f in frames[:hi - lo + 1]:
+# Frame on the whole motion, not just the first pose: the vertices at (up to) 24 frames of one loop.
+cloud = []
+for f in range(lo, hi + 1, max(1, (hi - lo + 1) // 24)):
     sc.frame_set(f)
-    a, b = scene.bounds()
-    lows.append(a)
-    highs.append(b)
-lo_v = type(lows[0])(map(min, *[tuple(v) for v in lows])) if len(lows) > 1 else lows[0]
-hi_v = type(highs[0])(map(max, *[tuple(v) for v in highs])) if len(highs) > 1 else highs[0]
+    cloud.append(scene.points(cap=2000))
+cloud = np.concatenate(cloud)
+lo_v, hi_v = Vector(cloud.min(0)), Vector(cloud.max(0))
 center = (lo_v + hi_v) / 2
 radius = (hi_v - lo_v).length / 2
 
-light.ground(size=600, z=min(0.0, lo_v.z))  # far enough that its edge is never seen
-light.studio(center, radius * 1.2)
-light.gradient_world(top=(0.42, 0.45, 0.5), bottom=(0.16, 0.16, 0.18))
-# Back off until the whole motion fits a 16:9 frame with a margin: its height against the vertical
-# field of view, its width against the horizontal one.
-import math  # noqa: E402
-lens, sensor, aspect, margin = 55, 36.0, width / height, 1.2
-half_h = math.atan(sensor / 2 / lens / aspect)
-half_w = math.atan(sensor / 2 / lens)
-size = hi_v - lo_v
-dist = max(size.z / 2 * margin / math.tan(half_h), max(size.x, size.y) / 2 * margin / math.tan(half_w))
-dist += max(size.x, size.y) / 2
-cam = scene.camera(at=scene.orbit_point(center, dist, -30, 12), target=center, lens=lens)
+# The drift ends up to 30 degrees nearer the front (az 0) than it starts: +40 -> +10, -40 -> -10.
+az_end = az - math.copysign(min(30.0, 0.75 * abs(az)), az)
+lens, sensor, elevation, fill = 55, 36.0, 12, 0.8
+aspect = width / height
+
+light.studio(center, radius * 1.2, azimuth=az)
+light.fit_sweep(light.sweep_ground(), lo_v, hi_v)
+light.sweep_world()
+
+# The distance that fits the motion from every azimuth of the drift; the target, centred on the subject as seen.
+fits = [scene.fit_view(cloud, a, elevation, lens, sensor, aspect, fill) for a in (az, (az + az_end) / 2, az_end)]
+target = sum((t for t, _ in fits), Vector()) / len(fits)
+dist = max(d for _, d in fits)
+cam = scene.camera(at=scene.orbit_point(target, dist, az, elevation), target=target, lens=lens)
 
 # A slow drift round the subject over the whole film, eased at both ends.
-target = scene.empty("CamTarget", at=center)
-rig = scene.empty("CamRig", at=center)
+rig = scene.empty("CamRig", at=target)
 scene.parent(cam, rig)
-con = cam.constraints.new("TRACK_TO")
-con.target = target
-from craft import anim  # noqa: E402
 anim.clip(rig, "orbit")
-anim.key(rig, "rotation_euler", {frames[0]: (0, 0, -10), frames[-1]: (0, 0, 30)}, interp="SINE",
+anim.key(rig, "rotation_euler", {frames[0]: (0, 0, 0), frames[-1]: (0, 0, az_end - az)}, interp="SINE",
          easing="EASE_IN_OUT")
+con = cam.constraints.new("TRACK_TO")
+con.target = scene.empty("CamTarget", at=target)
 
 render.setup(engine=engine, samples=64, size=(width, height))
 render.motion_blur()

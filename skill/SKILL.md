@@ -19,19 +19,19 @@ the source of truth: re-run it rather than editing a saved `.blend` by hand, so 
 ```sh
 blender-craft doctor                          # Blender, GPU, ffmpeg
 blender-craft run build.py [--save out.blend] [-- args]
-blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref]
+blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref] [--az DEG]
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
-blender-craft reel build.py --to out.mp4      # a film for the person: studio, slow orbit, motion blur, looped
+blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
 blender-craft asset search <words> [--type textures|hdris|models];  blender-craft asset get <id>   # Poly Haven, CC0
 blender-craft live build.py                   # code for the Blender MCP to run it in the open Blender
 ```
 
 Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-craft/kit/craft/`, read the
-module docstrings): `scene` (reset, camera, parent, bounds), `mesh` (box, cylinder, lathe, sweep, extrude,
+module docstrings): `scene` (reset, camera, parent, bounds, points), `mesh` (box, cylinder, lathe, sweep, extrude,
 finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
-emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground), `anim` (clip, key, pose, loop, wobble, bake),
-`rig` (armature, biped, skin, attach, ik), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
+emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake),
+`rig` (armature, axes, biped, skin, attach, ik), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
 still). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
 
 ## The loop
@@ -60,7 +60,11 @@ Work in this order, and `look` after every step. Don't move on while the current
 ## Looking well
 
 `look` writes `<dir>/.look/<name>/sheet.png` (hero 3/4 front-left view big, plus front, side from +X, back
-3/4, high top, clay and wire) and prints the paths; `blender-craft look --help` lists every option. Things
+3/4, high top, clay and wire) and prints the paths; `blender-craft look --help` lists every option. The hero,
+filmstrips, onion and trails look from az +40 (the model's left, +X), and `reel` starts on that same side, so
+both show the same face of the model: something on the model's right (-X, a wave with the right arm) is hidden
+in both. `--az -40` on either shows the right side; on `look` it turns every orbit view and the filmstrip,
+onion and trail cameras by the same amount. Things
 that open, unfold or move are judged posed too: `--frame N` renders the stills at that frame (a lid open, a
 blade drawn). For a clip, pick the filmstrip frames that matter with `--frames 1,6,12,20` (the anticipation,
 the extremes, the settle) rather than trusting even spacing. Read the sheet with the Read tool every time. Then critique it one concern at a
@@ -108,7 +112,7 @@ motion. Read `references/animation.md` before animating anything.
   spikes, loop seams). Then `inspect`, which flags pops, Euler flips, loop seams and sliding feet. A spike
   or corner in a curve is what a viewer sees as choppy: fix it before showing anyone.
 - **Show the person a film:** `blender-craft reel build.py --to out.mp4` (motion blur on, the clip looped,
-  the camera drifting). On WSL copy it to the Windows side before opening: playing straight off the WSL
+  the camera drifting from az +40 toward the front; `--az -40` starts on the model's right). On WSL copy it to the Windows side before opening: playing straight off the WSL
   share can stutter by itself.
 
 ## Live in the person's Blender (Blender MCP)

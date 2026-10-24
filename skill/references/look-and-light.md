@@ -17,6 +17,8 @@
 | Glass | near white | 0.0–0.05 | 0 | `mat.glass()` |
 | Rubber / tyres | `rubber` | 0.8 | 0 | `bumps` fine |
 
+- Emission clips to white under AgX. `mat.emit` strength about 1–2 for a screen, eyes or LEDs that must keep
+  their colour; 4+ for a flame or bulb, a light source (pair it with a real light).
 - Albedo stays within about 0.03–0.85 (linear). Pure black and white kill the light.
 - Metal is 0 or 1. A metal's colour is its reflectance: 0.3–0.6 even for dark iron, higher for silver and
   gold. Dark, old metal comes from roughness, a dirt tint and creases, never a near-black colour (that reads
@@ -34,7 +36,7 @@
 
 | Recipe | Setup | For |
 | --- | --- | --- |
-| Product / studio | `light.studio(center, radius)` + `light.gradient_world()` + `light.ground()` | assets, props, characters: what `look` uses |
+| Product / studio | `light.studio(center, radius)` + `light.sweep_world()` + `light.fit_sweep(light.sweep_ground(), lo, hi)` | assets, props, characters: a soft grey sweep with no horizon line, what `look` and `reel` use |
 | Daylight | `light.sky(elevation=35)` (sky + sun) | outdoor scenes, buildings, vehicles |
 | Golden hour | `light.sky(elevation=8, sun_energy=3)`, warm, long shadows | moody exteriors |
 | HDRI | `assets.hdri("<id>")` (studio_small_*, forest, sunset ids from `asset search`) | realistic reflections; metals and glass need something to reflect |

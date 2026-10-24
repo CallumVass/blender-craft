@@ -8,7 +8,7 @@
                                                (animation: pops, euler flips, loop seams, foot sliding)
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
-  blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles]
+  blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
                                                a film for a person to watch: studio, slow orbit, looped
   blender-craft live <script.py>               print code that runs the script in an open Blender (Blender MCP)
 
@@ -37,7 +37,9 @@ NOISE = re.compile(
     r"^(\d\d:\d\d\.\d+\s+cycles\s+\|\s+WARNING HIPEW|Fra:\d+|Blender quit|Read blend:|Saved \"|"
     r"Blender \d+\.\d+.* \(hash|Time: \d|\s*Saving:|Color management:|Info: |"
     r"\d\d:\d\d\.\d+\s+(gpu|blend|eevee|render|lib)\b|"
-    r"\d\d:\d\d:\d\d \| INFO:|INFO (Draco|MeshOptimizer) is available|Draco(En|De)coder \|)"
+    r"\d\d:\d\d:\d\d \| INFO:|INFO (Draco|MeshOptimizer) is available|Draco(En|De)coder \||"
+    # export samples every frame anyway, so a channel with mixed interpolation (anim.jump) bakes harmlessly
+    r"\d\d:\d\d:\d\d \| WARNING: Baking animation because there are keyframes with different interpolation)"
 )
 
 
@@ -235,9 +237,10 @@ def cmd_look(argv):
         "video": take_bool(from_args, "--video"),
         "frame": take(from_args, "--frame", None, int),
         "collection": take(from_args, "--collection"),
+        "az": take(from_args, "--az", None, float),
     }
     if len(from_args) != 1:
-        fail("usage: blender-craft look <file.blend|model|script.py> [--out dir] [--views hero,front,...] "
+        fail("usage: blender-craft look <file.blend|model|script.py> [--out dir] [--views hero,front,...] [--az DEG] "
              "[--engine eevee|cycles] [--anim all|<action>] [--video] [--onion] [--trails] [--curves] "
              "[--track a,b] [--own-lights] [--scale-ref]")
     target = from_args[0]
@@ -337,6 +340,7 @@ def cmd_reel(argv):
     loops = take(argv, "--loops", 3, int)
     size = take(argv, "--size", "1280x720")
     engine = take(argv, "--engine", "eevee")
+    az = take(argv, "--az", 40.0, float)
     if len(argv) != 1 or not to or not os.path.exists(argv[0]):
         fail(HELP["reel"])
     if not shutil.which("ffmpeg"):
@@ -347,7 +351,7 @@ def cmd_reel(argv):
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         stem = os.path.join(tmp, "reel")
         code = job(os.path.join(BLENDER_DIR, "reel.py"),
-                   {"argv": [bpath(argv[0]), bpath(stem), str(loops), str(w), str(h), engine],
+                   {"argv": [bpath(argv[0]), bpath(stem), str(loops), str(w), str(h), engine, str(az)],
                     "user_script": True}, quiet=True)
         if code != 0:
             return code
@@ -395,13 +399,19 @@ COMMANDS = {
 
 
 HELP = {
-    "reel": """blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles]
-  A film for a person to watch: studio light, a camera drifting slowly round the subject, the whole
-  motion kept in frame, the longest clip looped --loops times. For judging motion yourself, use
-  look --anim instead (filmstrips you can read).""",
+    "reel": """blender-craft reel <script.py> --to out.mp4 [--loops 3] [--size 1280x720] [--engine eevee|cycles] [--az DEG]
+  A film for a person to watch: studio light on a soft grey sweep, a camera drifting slowly round the
+  subject, the whole motion kept in frame, the longest clip looped --loops times. The camera starts on the
+  same side as look's hero view (az +40, the model's left, +X) and eases toward the front (+10), so what
+  look shows is what the film shows. --az DEG starts it elsewhere (-40: the model's right, -X); the drift
+  always eases up to 30 degrees toward the front. For judging motion yourself, use look --anim
+  instead (filmstrips you can read).""",
     "look": """blender-craft look <file.blend|model|script.py> [options]
   Renders into .look/<name>/ beside the target (chest.py -> chest, chest.glb -> chest-glb) and prints the files.
   --views hero,front,side,back,top   which views (hero: 3/4 front-left, side: from +X, back: 3/4 back, top: high)
+  --az DEG               hero azimuth, default 40 (the model's left, +X; -40 is its right, -X); every other
+                         view and the filmstrip, onion and trail cameras turn by the same amount, tiles say
+                         their azimuth. reel starts on the same side, so look and reel agree by default
   --frame N              pose everything at frame N for the stills (e.g. a lid open, a mid-swing pose)
   --anim all|<clip>|scene  filmstrip per clip: anim-<clip>.png (off unless given)
   --frames 8 | 1,6,12    filmstrip frames: a count spread evenly (default 8) or exact frame numbers
@@ -431,7 +441,9 @@ HELP = {
   first), foot sliding (foot/toe bones, or objects with a custom property `contact`, moving while planted; a
   steady speed in one direction is reported as a walk in place with its speed), keys outside the frame range,
   snaps (the acceleration of a point changing abruptly, which reads as choppy; a fast fall arrested within two
-  frames is a landing and only a note), and scale channels changing by more than 0.25 in one frame.
+  frames is a landing and only a note), and scale snaps (a scale channel moving geometry, its step times how
+  far the part reaches from its pivot, by over 25% of the model's size in one frame: a body squash in one
+  frame, not an eye's blink).
   Findings are warnings with frames and parts; JSON: actions[i]["checks"].
   Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
   so an imported .glb always shows open edges and duplicates that aren't real problems.""",

@@ -19,6 +19,8 @@ azimuth moves the camera toward +X, the model's left side):
   side  az +90, el 4    from +X, the model's left side (Blender's "Right" view)
   back  az -140, el 22  back-right 3/4 (-X is the model's right)
   top   az +40, el 60   high oblique, not straight down
+--az DEG sets the hero's azimuth instead of 40 (-40 is the model's right side) and turns every other orbit
+view, and the filmstrip, onion and trail cameras, by the same amount.
 The light rig is placed relative to each camera, so every view is lit from its own front-left.
 """
 
@@ -35,8 +37,10 @@ from mathutils import Vector
 
 import anim_util
 import craft
+import craft.light
 import craft.load
 import craft.render
+import craft.scene
 
 T0 = time.time()
 warnings.filterwarnings("ignore", category=DeprecationWarning)  # use_nodes is deprecated in 5.x but still the way
@@ -56,7 +60,15 @@ LENS = 50.0
 SENSOR = 36.0
 FILL = 0.8  # how much of the frame the subject should fill
 SHEET_W = 2000
+HERO_AZ = VIEWS["hero"][0]
 LOOK_COLLECTION = "_look"
+
+
+def view_angles(name):
+    """(azimuth, elevation) of a view, turned by --az: the hero sits at --az and the other views keep their
+    angle from it."""
+    az, el = VIEWS[name]
+    return az + (spec.get("az") if spec.get("az") is not None else HERO_AZ) - HERO_AZ, el
 
 
 def say(*a):
@@ -278,32 +290,14 @@ def is_look(ob):
     return bool(ob.get("_look"))
 
 
-def world_points(dg, include_ref=True, cap=6000):
+def world_points(include_ref=True, cap=6000):
     """World-space points of every visible mesh/curve/text object as the depsgraph evaluates it
     (so modifiers and armature deformation count), thinned to about `cap` per object."""
-    chunks = []
-    for inst in dg.object_instances:
-        ob = inst.object
-        orig = ob.original
-        if ob.type not in GEOM or orig.hide_render or (is_look(orig) and not (include_ref and orig.get("_ref"))):
-            continue
-        me = ob.to_mesh()
-        if me is not None and len(me.vertices):
-            co = np.empty(len(me.vertices) * 3, np.float32)
-            me.vertices.foreach_get("co", co)
-            co = co.reshape(-1, 3)
-            if len(co) > cap:
-                step = len(co) // cap + 1
-                extra = np.stack([co.min(0), co.max(0)])  # keep the extremes after thinning
-                co = np.concatenate([co[::step], extra])
-            m = np.array(inst.matrix_world)
-            chunks.append(co @ m[:3, :3].T + m[:3, 3])
-        ob.to_mesh_clear()
-    return np.concatenate(chunks) if chunks else np.zeros((0, 3), np.float32)
+    return craft.scene.points(skip=lambda ob: is_look(ob) and not (include_ref and ob.get("_ref")), cap=cap)
 
 
 def evaluated_points(include_ref=True):
-    return world_points(bpy.context.evaluated_depsgraph_get(), include_ref)
+    return world_points(include_ref)
 
 
 def sample_points(frames, include_ref=True):
@@ -348,33 +342,7 @@ def principled(name, color, rough=0.8):
     return m
 
 
-HORIZON = (0.76, 0.76, 0.77)  # the studio sky at the horizon; the far ground fades into it
-
-
-def ground_material():
-    """Neutral grey floor that fades into the sky colour far from the subject, so no horizon line shows."""
-    m = principled("_look_ground", (0.45, 0.45, 0.45), 0.9)
-    nt = m.node_tree
-    bsdf = nt.nodes["Principled BSDF"]
-    out = nt.nodes["Material Output"]
-    geo = nt.nodes.new("ShaderNodeNewGeometry")
-    dist = nt.nodes.new("ShaderNodeVectorMath")
-    dist.operation = "DISTANCE"
-    flat = nt.nodes.new("ShaderNodeVectorMath")  # distance along the floor only: drop z first
-    flat.operation = "MULTIPLY"
-    flat.inputs[1].default_value = (1, 1, 0)
-    fade = nt.nodes.new("ShaderNodeMapRange")
-    em = nt.nodes.new("ShaderNodeEmission")
-    em.inputs[0].default_value = (*HORIZON, 1)
-    mix = nt.nodes.new("ShaderNodeMixShader")
-    nt.links.new(geo.outputs["Position"], flat.inputs[0])
-    nt.links.new(flat.outputs[0], dist.inputs[0])
-    nt.links.new(dist.outputs["Value"], fade.inputs["Value"])
-    nt.links.new(fade.outputs[0], mix.inputs[0])
-    nt.links.new(bsdf.outputs[0], mix.inputs[1])
-    nt.links.new(em.outputs[0], mix.inputs[2])
-    nt.links.new(mix.outputs[0], out.inputs[0])
-    return m, {"dist": dist, "fade": fade}
+HORIZON = craft.light.HORIZON  # the studio sky at the horizon; the far ground fades into it
 
 
 def add_scale_ref():
@@ -401,36 +369,6 @@ def add_scale_ref():
     return objs
 
 
-def make_world(hdri):
-    """Soft light-grey gradient (or an HDRI) as the studio sky."""
-    w = bpy.data.worlds.new("_look_world")
-    w.use_nodes = True
-    nt = w.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputWorld")
-    bg = nt.nodes.new("ShaderNodeBackground")
-    nt.links.new(bg.outputs[0], out.inputs[0])
-    if hdri:
-        env = nt.nodes.new("ShaderNodeTexEnvironment")
-        env.image = bpy.data.images.load(hdri, check_existing=True)
-        nt.links.new(env.outputs[0], bg.inputs[0])
-        bg.inputs[1].default_value = 1.0
-        return w
-    coord = nt.nodes.new("ShaderNodeTexCoord")
-    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    nt.links.new(coord.outputs["Generated"], sep.inputs[0])
-    nt.links.new(sep.outputs["Z"], ramp.inputs[0])
-    cr = ramp.color_ramp
-    cr.elements[0].position, cr.elements[0].color = 0.35, (*HORIZON, 1)  # below the horizon
-    cr.elements[1].position, cr.elements[1].color = 1.0, (0.92, 0.93, 0.95, 1)  # zenith
-    mid = cr.elements.new(0.5)
-    mid.color = (*HORIZON, 1)  # horizon
-    nt.links.new(ramp.outputs[0], bg.inputs[0])
-    bg.inputs[1].default_value = 1.0
-    return w
-
-
 def resolve_hdri(value):
     """A path to an .hdr/.exr, or the id of one fetched with `blender-craft asset get`."""
     if not value:
@@ -455,7 +393,7 @@ class Studio:
         self.own_lights, self.own_camera = own_lights, own_camera
         self.center, self.diag = Vector(center), diag
         self.lights = {}
-        self.ground = self.ground_nodes = None
+        self.ground = None
         self.refs = []
         if not own_camera:
             cam = bpy.data.cameras.new("_look_cam")
@@ -471,7 +409,7 @@ class Studio:
         for ob in sc.objects:
             if ob.type == "LIGHT" and not is_look(ob):
                 ob.hide_render = True
-        sc.world = make_world(hdri)
+        sc.world = craft.light.sweep_world(hdri, "_look_world")
         # (energy relative to key, colour, size relative to distance)
         for name, rel, color, size in (("key", 1.0, (1.0, 0.97, 0.93), 0.9),
                                        ("fill", 0.3, (0.9, 0.94, 1.0), 1.0),
@@ -480,11 +418,7 @@ class Studio:
             light.color, light.shape = color, "SQUARE"
             self.lights[name] = (tag(bpy.data.objects.new("_look_" + name, light)), rel, size)
         self.hdri = bool(hdri)
-        mat, self.ground_nodes = ground_material()
-        me = bpy.data.meshes.new("_look_ground")
-        me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
-        me.materials.append(mat)
-        self.ground = tag(bpy.data.objects.new("_look_ground", me))
+        self.ground = tag(craft.light.sweep_ground(name="_look_ground"))
 
     def set_stage(self, lo, hi):
         """Size the studio to the subject's bounds: lights' distance, floor at its lowest point, its fade,
@@ -497,13 +431,7 @@ class Studio:
             ob.location = (float(hi[0]) + 0.35 + 0.17, float(center[1]), floor_z)
         if self.ground is None:
             return
-        s = diag * 40
-        for v, (dx, dy) in zip(self.ground.data.vertices, ((-1, -1), (1, -1), (1, 1), (-1, 1))):
-            v.co = (center[0] + dx * s, center[1] + dy * s, 0)
-        self.ground.location.z = floor_z
-        self.ground_nodes["dist"].inputs[1].default_value = (center[0], center[1], 0.0)
-        self.ground_nodes["fade"].inputs["From Min"].default_value = diag * 1.5
-        self.ground_nodes["fade"].inputs["From Max"].default_value = diag * 5
+        craft.light.fit_sweep(self.ground, lo, hi)
 
     def place_lights(self, cam_dir):
         """Key front-left-high of the camera, fill from its right, rim from behind the subject."""
@@ -525,23 +453,9 @@ class Studio:
 
     def point_camera(self, points, az, el):
         """Aim at the points from (az, el) and back off until they fill FILL of the frame, centred."""
-        a, e = math.radians(az), math.radians(el)
-        d = Vector((math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))  # target -> camera
+        target, D = craft.scene.fit_view(points, az, el, LENS, SENSOR, ASPECT, FILL)
+        d = Vector(craft.scene.orbit_point((0, 0, 0), 1, az, el))  # target -> camera
         fwd = -d
-        right = fwd.cross(Vector((0, 0, 1))).normalized()
-        upv = right.cross(fwd).normalized()
-        P = points.astype(np.float64)
-        dn, rn, un = np.array(d), np.array(right), np.array(upv)
-        kx = 2 * LENS / SENSOR
-        ky = kx * ASPECT
-        target = (P.min(0) + P.max(0)) / 2
-        for _ in range(5):
-            rel = P - target
-            x, y, dz = rel @ rn, rel @ un, rel @ dn
-            D = max((kx * np.abs(x) / FILL + dz).max(), (ky * np.abs(y) / FILL + dz).max(), 1e-3)
-            depth = D - dz
-            nx, ny = kx * x / depth, ky * y / depth
-            target = target + rn * (nx.max() + nx.min()) / 2 * D / kx + un * (ny.max() + ny.min()) / 2 * D / ky
         cam = self.cam
         cam.location = Vector(target) + d * D
         cam.rotation_euler = fwd.to_track_quat("-Z", "Y").to_euler()
@@ -917,7 +831,7 @@ def animate(studio, actions, size, files, info):
     ah = max(2, int(round(aw / ASPECT)) // 2 * 2)
     fps = sc.render.fps / (sc.render.fps_base or 1)
     info["fps"] = fps
-    az, el = VIEWS["hero"]
+    az, el = view_angles("hero")
     tmp = os.path.join(OUT, "_tmp")
     os.makedirs(tmp, exist_ok=True)
     for name, action, lo, hi in actions:
@@ -991,25 +905,37 @@ def animate(studio, actions, size, files, info):
 # ---------------------------------------------------------------- sheet
 
 
-def build_sheet(tiles, bg=0.12):
-    """Hero big on the left, the rest in a 2-wide grid on the right. tiles: [(name, image)]."""
-    hero_w = 1200
-    cell_w = (SHEET_W - hero_w) // 2
-    cell_h = int(round(cell_w / ASPECT))
-    height = int(round(hero_w / ASPECT)) if len(tiles) > 1 else int(round(hero_w / ASPECT))
-    sheet = np.full((height, SHEET_W if len(tiles) > 1 else hero_w, 3), bg, np.float32)
+def build_sheet(tiles, labels=None, bg=0.12):
+    """Contact sheet of [(name, image)]. With the hero among five or more tiles it sits big on the left and
+    the rest fill a 2-wide grid beside it (as tall as the hero); any other set is an even grid. A slot with
+    no tile shows empty studio, not a hole."""
+    labels = labels or {}
+    n = len(tiles)
+    hero = next((i for i, (name, _) in enumerate(tiles) if name == "hero"), None)
+    if hero is not None and n >= 5:
+        tiles = [tiles[hero]] + tiles[:hero] + tiles[hero + 1:]
+        rows = math.ceil((n - 1) / 2)
+        cell_w = SHEET_W // (rows + 2)  # the hero is `rows` cells wide and tall
+        cell_h = int(round(cell_w / ASPECT))
+        slots = [(0, 0, rows * cell_w, rows * cell_h)] + [
+            ((rows + c) * cell_w, r * cell_h, cell_w, cell_h) for r in range(rows) for c in range(2)]
+        width, height = (rows + 2) * cell_w, rows * cell_h
+    else:
+        cols = 1 if n == 1 else 2 if n in (2, 4) else 3 if n <= 9 else 4
+        rows = math.ceil(n / cols)
+        cell_w = (1200 if n == 1 else SHEET_W) // cols
+        cell_h = int(round(cell_w / ASPECT))
+        slots = [(c * cell_w, r * cell_h, cell_w, cell_h) for r in range(rows) for c in range(cols)]
+        width, height = cols * cell_w, rows * cell_h
+    sheet = np.full((height, width, 3), bg, np.float32)
+    for x, y, w, h in slots[len(tiles):]:
+        sheet[y + 2:y + h - 2, x + 2:x + w - 2] = HORIZON
     layout = []
-
-    def put(name, img, x, y, w, h):
+    for (name, img), (x, y, w, h) in zip(tiles, slots):
         tile = resize(img, w - 4, h - 4).copy()
-        label(tile, name, 2 if w >= 600 else 1)
+        label(tile, labels.get(name, name), 2 if w >= 600 else 1)
         sheet[y + 2:y + h - 2, x + 2:x + w - 2] = tile
         layout.append({"name": name, "x": x, "y": y, "w": w, "h": h})
-
-    put(tiles[0][0], tiles[0][1], 0, 0, hero_w, height)
-    for i, (name, img) in enumerate(tiles[1:]):
-        r, c = divmod(i, 2)
-        put(name, img, hero_w + c * cell_w, r * cell_h, cell_w, cell_h)
     return sheet, layout
 
 
@@ -1078,8 +1004,6 @@ def main():
             raise SystemExit(f"look: unknown view {v!r}; views: {', '.join(VIEWS)}")
     if own_camera:
         names = ["camera"]
-    elif "hero" not in names and (spec.get("clay", True) or spec.get("wire", True)):
-        names = ["hero"] + names  # clay and wire are hero-view renders, so hero must exist
     fit_pts = evaluated_points(include_ref=True)
 
     actions = pick_actions(spec["anim"]) if spec.get("anim") else []  # fail on a bad name before rendering
@@ -1087,15 +1011,15 @@ def main():
     tiles = []
     for v in names:
         if not own_camera:
-            studio.point_camera(fit_pts, *VIEWS[v])
+            studio.point_camera(fit_pts, *view_angles(v))
         path = render(os.path.join(OUT, v + ".png"), w, h)
         files[v] = v + ".png"
         tiles.append((v, load_rgb(path)))
         say("rendered", v)
 
-    hero_name = names[0] if own_camera else "hero"
+    hero_name = names[0] if own_camera else "hero"  # clay and wire are hero-view renders, shown or not
     if not own_camera:
-        studio.point_camera(fit_pts, *VIEWS["hero"])
+        studio.point_camera(fit_pts, *view_angles("hero"))
 
     if spec.get("clay", True):
         sc.view_layers[0].material_override = clay_material()
@@ -1114,7 +1038,10 @@ def main():
             bpy.data.objects.remove(ob)
         say("rendered wire")
 
-    sheet, layout = build_sheet(tiles)
+    labels = {}
+    if spec.get("az") is not None:  # views turned by --az: say where each one looks from
+        labels = {n: f"{n} az{view_angles(n)[0]:g}" for n in names if n in VIEWS}
+    sheet, layout = build_sheet(tiles, labels)
     save_rgb(sheet, os.path.join(OUT, "sheet.png"))
     files["sheet"] = "sheet.png"
 

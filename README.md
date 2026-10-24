@@ -37,8 +37,8 @@ blender-craft live examples/lantern.py      # code for the Blender MCP to run it
 | --- | --- |
 | `run` | Runs a script in Blender with `--factory-startup` and the kit on `sys.path`; tracebacks show only the script's frames |
 | `look` | Studio light, auto-framed camera, five views, clay and wire passes, one `sheet.png`; per clip a filmstrip, onion skin, motion trails (`--trails`), curve plots (`--curves`) and optional mp4 |
-| `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices; per clip pops, Euler flips, loop seams, sliding feet and snaps (jerk); exits 1 on errors |
-| `reel` | A film for a person to watch: studio, a slow camera drift, motion blur, the clip looped |
+| `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices; per clip pops, Euler flips, loop seams, sliding feet, snaps (jerk) and scale snaps; exits 1 on errors |
+| `reel` | A film for a person to watch: studio sweep, a slow camera drift on the same side as look's hero, motion blur, the clip looped |
 | `export` | glTF/GLB, FBX or OBJ with sane options, then re-imports the file and compares |
 | `asset` | Poly Haven (CC0) textures, HDRIs and models into `~/.cache/blender-craft` |
 | `live` | Prints Python for the Blender MCP's `execute_blender_code`, to run the same script in the open Blender |
