@@ -55,7 +55,8 @@ physics and every export.
 | Symmetric: faces, vehicles, characters | model +X half, `mesh.mirror` |
 
 Booleans: keep cutters closed, give them a little overlap past the surface, and bevel after the cut (the kit
-orders the modifiers for you). Apply modifiers (`mesh.apply`) before `curvature()`, `uv()` and joining.
+orders the modifiers for you). Apply modifiers (`mesh.apply`) before `curvature()` and `uv()`; `mesh.join`
+applies them itself.
 
 ## Topology that will move
 

@@ -26,8 +26,8 @@ went missing.
 
 ## Checks before handing over
 
-- Draw calls: every separate mesh is one. Join static parts that share a material (`mesh.join`, after
-  `mesh.apply`), and keep apart only what moves on its own (a lid on its pivot, a wheel). A prop of 60 meshes
+- Draw calls: every separate mesh is one. Join static parts that share a material (`mesh.join`, which applies
+  modifiers first), and keep apart only what moves on its own (a lid on its pivot, a wheel). A prop of 60 meshes
   is heavy for the web; aim for a handful.
 - `inspect` on the source (not the export: glTF splits vertices, so an imported file always looks open):
   no errors; scale applied (1, 1, 1); origin at the bottom centre for props; front facing -Y. The glTF

@@ -8,6 +8,7 @@
 | Run cycle | 12–18 |
 | Idle / breathing | 48–96, small amplitude (chest 1–2°, 0.5–1 cm) |
 | Blink | 3–5 |
+| Wave | hand above the shoulder near head height (reads from any side); forearm ±30–40°, 2–3 swings of 6–8 frames, hand lagging the forearm 1–2 frames |
 | Head turn | 8–14 |
 | Punch / sword swing | anticipation 6–10, strike 2–4, follow-through 6–10, recover 8–12 |
 | Jump | crouch 6, take-off 3, airtime from height, land 2, settle 6 |
@@ -29,12 +30,15 @@ For games, 30 fps is also common; set `scene.reset(fps=...)` to match the engine
 - **Arcs:** limbs and heads move on arcs. Rotate about a pivot (parent to an empty at the joint) instead of
   sliding locations; check the onion skin.
 - **Holds:** a pose that matters is held 4–8 frames (a moving hold drifts slightly so it isn't dead).
-- **Squash and stretch:** stylised only. Keep volume: scale z by s and x, y by 1/√s.
+- **Squash and stretch:** stylised only. Keep volume: scale z by s and x, y by 1/√s. Squash the body or torso
+  bone only. A head that shouldn't distort goes on its own bone (a child of the body) with
+  `arm.data.bones["head"].inherit_scale = "NONE"` (the values: FULL, FIX_SHEAR, ALIGNED, AVERAGE, NONE,
+  NONE_LEGACY): it rides the squashing body and keeps the face's shape. The glTF exporter compensates, so a
+  `.glb` matches.
 - **Secondary motion:** `anim.wobble()` for hovering, flicker, breathing on top of keys.
 
-Keep one interpolation per curve where you can. Mixing (SINE on one key, BEZIER on the next, in the same
-channel) makes the glTF exporter bake the clip to a key per frame: it still plays, but the file is bigger and
-the curve can't be edited in the engine.
+Mixed interpolation on one channel (SINE on one key, BEZIER on the next: what `anim.jump()` leaves) is fine:
+glTF and FBX exports sample every frame anyway, so it plays the same. Key few poses and let Bezier do the rest.
 
 ## Smooth, not choppy
 
@@ -75,6 +79,11 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   `anim.key(arm.pose.bones["thigh.L"], "rotation_euler", {...})` are in the bone's own axes: positive X swings a
   thigh or upper arm backward and bends the knee; negative X brings a limb forward; positive X on the spine
   leans forward. The `hips` bone points up, so its local Y is world up (bob it with `location` y).
+- **Custom bones** (`rig.armature`): a bone's local Y runs along it, head to tail; X and Z turn round that
+  (an optional 6th tuple item is its roll in degrees). For a vertical bone, rotating about local Z swings it in
+  the frontal plane (an arm out to the side), X swings it front to back. Mirrored limbs negate, and a bone that
+  points down has its X, Z flipped from one that points up. Don't guess: `rig.axes(arm, "arm.R")` returns which
+  world direction each local axis points at rest, and prints where positive X and Z swing the tip.
 - IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`, then `anim.bake()` before export.
 
 ## A walk cycle (biped, 24 frames)

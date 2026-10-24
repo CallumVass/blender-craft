@@ -15,8 +15,10 @@ from . import scene
 
 
 def armature(name, bones, at=(0, 0, 0), coll=None):
-    """An armature from [(bone, head, tail, parent or None, deform), ...] in the armature's space.
-    Tails point along the limb; parents must come before children."""
+    """An armature from [(bone, head, tail, parent or None, deform, roll), ...] in the armature's space.
+    Tails point along the limb; parents must come before children. `deform` (default True) and `roll`
+    (degrees about the bone's own Y, default 0) may be left off. A bone's local Y runs head to tail; roll
+    turns its X and Z round that. Call `axes(arm, bone)` to see where a bone's axes point before keying it."""
     data = bpy.data.armatures.new(name)
     data.display_type = "OCTAHEDRAL"
     arm = bpy.data.objects.new(name, data)
@@ -31,9 +33,11 @@ def armature(name, bones, at=(0, 0, 0), coll=None):
         for spec in bones:
             bname, head, tail, par = spec[:4]
             deform = spec[4] if len(spec) > 4 else True
+            roll = spec[5] if len(spec) > 5 else 0.0
             eb = data.edit_bones.new(bname)
             eb.head, eb.tail = Vector(head), Vector(tail)
             eb.use_deform = deform
+            eb.roll = math.radians(roll)
             if par:
                 eb.parent = made[par]
                 eb.use_connect = (made[par].tail - eb.head).length < 1e-4
@@ -42,6 +46,32 @@ def armature(name, bones, at=(0, 0, 0), coll=None):
     for pb in arm.pose.bones:
         pb.rotation_mode = "XYZ"
     return arm
+
+
+def _direction(v):
+    """A world direction as '+Z (up)', with the angle it is off when it is not along an axis."""
+    names = (("X", "left", "right"), ("Y", "back", "front"), ("Z", "up", "down"))
+    i = max(range(3), key=lambda k: abs(v[k]))
+    name, plus, minus = names[i]
+    text = f"{'+' if v[i] > 0 else '-'}{name} ({plus if v[i] > 0 else minus})"
+    off = math.degrees(math.acos(min(1.0, abs(v[i]))))
+    return text if off < 5 else f"~{text}, {off:.0f} deg off"
+
+
+def axes(arm, bone, show=True):
+    """Which world direction each of `bone`'s local axes points at rest: {"X": "+X (left)", "Y": "+Z (up)",
+    "Z": "-Y (front)"}. Left and right are the model's own (it faces -Y, so its left is +X).
+    `anim.key(pb, "rotation_euler", ...)` turns a bone about these axes, right-handed. `show` also prints
+    them, with where positive X and Z swing the tip. Call it instead of guessing which axis swings a limb."""
+    b = arm.data.bones[bone]
+    m = arm.matrix_world.to_3x3() @ b.matrix_local.to_3x3()
+    out = {a: _direction(m.col[i]) for i, a in enumerate("XYZ")}
+    if show:
+        tip = m.col[1]
+        swing = {a: _direction(m.col[i].cross(tip)) for i, a in ((0, "X"), (2, "Z"))}
+        print(f"rig.axes {bone}: " + ", ".join(f"{a} -> {d}" for a, d in out.items())
+              + f"; +X swings the tip {swing['X']}, +Z swings it {swing['Z']}", flush=True)
+    return out
 
 
 def biped(name="Rig", height=1.8, at=(0, 0, 0), coll=None):

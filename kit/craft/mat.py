@@ -91,7 +91,8 @@ def glass(name="Glass", color=(0.9, 0.95, 1.0), rough=0.02, thin=True):
 
 def emit(name, color=(1.0, 0.6, 0.25), strength=8.0):
     """A glowing surface: lamp flames, screens, lava, magic. Pair with a real light nearby, since an
-    emissive surface lights little else in EEVEE."""
+    emissive surface lights little else in EEVEE. Strength: about 1-2 for a screen, eyes or LEDs that keep
+    their colour (AgX turns anything brighter towards white), 4+ for a flame or bulb that is a light source."""
     return pbr(name, (0.02, 0.02, 0.02), rough=0.5, emission=color, emission_strength=strength)
 
 

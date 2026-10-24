@@ -386,8 +386,12 @@ def apply_scale(obj):
 
 def join(objects, name=None):
     """Join meshes into the first one, keeping where each sits (object transforms are handled) and their
-    materials. Modifiers on the others are lost, so `apply()` them first. For web and game assets,
-    join static parts that share a material: every separate mesh is a draw call."""
+    materials. Every object's modifiers are applied first (`apply()`, cutters removed), so bevels and
+    mirrors survive. For web and game assets, join static parts that share a material: every separate
+    mesh is a draw call."""
+    for obj in objects:
+        if obj.modifiers:
+            apply(obj)
     target = objects[0]
     with bpy.context.temp_override(active_object=target, selected_editable_objects=objects,
                                    selected_objects=objects):
