@@ -57,7 +57,7 @@ stays put).
 | `mesh.finish(..., uneven=0.5)` | bevels of different widths along each edge: worn unevenly |
 | `mesh.drape(name, corners, sag=, folds=, hem=, stripes=)` | cloth over four points: an awning, canopy, tarp, tent fly, stall roof. It sags between its supports, folds softly and has thickness; `hem` makes the free edge a valance (`"scallop"`, `"points"`, `"ragged"`, `"straight"`), `stripes=([mat_a, mat_b], 8)` stripes it (material slots of one mesh: fine for renders and sprites; Roblox wants one material per mesh, so split by material there) |
 | `mesh.banner(name, a, b, length, hem=, swing=)` | cloth hung from a bar: a banner, flag, curtain; hems `"swallow"`, `"pennant"`, `"scallop"`... |
-| `mesh.sack(name, size, seed)` | a filled grain sack: slumped belly, tied neck with a ruffle |
+| `mesh.sack(name, size, seed, tie=)` | a filled grain sack: flat base, creased sides, a gathered neck tied with a short rope (`tie` material, own slot) and a floppy ruffle above it; each `seed` its own lean and flop |
 
 Cloth is `drape` and `banner`, not bent boxes. Make folds and hem teeth wide (a fold every half metre, a scallop every 0.2-0.4 m;
 `folds` 0.05-0.1 m reads at game scale), and put the sag where the supports are: corners on rails or posts, `edge=0` when a

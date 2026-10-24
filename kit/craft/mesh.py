@@ -947,20 +947,88 @@ def banner(name, a, b, length, folds=0.04, swing=4.0, hem="straight", hem_depth=
     return _sheet(name, cols, rows, point, front, stripes, thick, mat, coll, (a + b) / 2)
 
 
-def sack(name, size=(0.4, 0.3, 0.55), seed=0, mat=None, coll=None, at=(0, 0, 0)):
-    """A filled grain or flour sack standing on its base: slumped belly, a pinched tied neck and a ruffle of cloth
-    above it, a lean and lumps. `size` is its width, depth and height; origin at the bottom centre. A tie of
-    rope round the neck is a thin `torus` on it. Different `seed`s give each sack its own slump."""
+def sack(name, size=(0.4, 0.3, 0.55), seed=0, mat=None, coll=None, at=(0, 0, 0), tie=None):
+    """A filled grain or flour sack standing on its base: a soft, slumped bag, flat-bottomed and widest low,
+    creased down its sides toward a gathered neck that a short rope ties (a second material slot, `tie`, a
+    rope colour by default), with a floppy ruffle sticking up above the tie. `size` is its width, depth and
+    height including the ruffle; origin at the bottom centre. Each `seed` gives its own lean, creases and flop.
+    Wide folds read at game scale; it needs no `finish()`."""
+    from . import mat as _mat
     w, d, h = size
     rnd = random.Random(seed)
-    sections = [(0, 0.82 * w, 0.78 * d, 0.9), (0.25, 1.0 * w, 1.0 * d, 0.95), (0.5, 0.96 * w, 0.95 * d, 0.95),
-                (0.68, 0.74 * w, 0.72 * d, 1), (0.8, 0.44 * w, 0.42 * d, 1), (0.87, 0.22 * w, 0.21 * d, 1),
-                (0.945, 0.46 * w, 0.4 * d, 1), (1, 0.4 * w, 0.3 * d, 0.9)]
-    obj = loft(name, (0, 0, 0), (0, 0, h), sections, segments=16, mat=mat, coll=coll)
-    obj.location = at
-    handmade(obj, 0.8, seed + 1)
-    bend(obj, rnd.uniform(5, 11) * rnd.choice((-1, 1)), "Y")  # the slump: the top tips over
+    segs = 32
+    k1, k2 = rnd.choice((5, 6, 7)), rnd.choice((9, 10, 11))  # folds round the body
+    p1, p2, belly = (rnd.uniform(0, 6.283) for _ in range(3))
+    flop = rnd.uniform(0, 6.283)  # the way the ruffle falls
+    lean = Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1))).normalized() * rnd.uniform(0.06, 0.12) * w
+    lobes, lp = rnd.choice((4, 5, 6)), rnd.uniform(0, 6.283)
+    # (height / h, radius / half size, squareness, crease depth): the bulk is low, the cloth is gathered above
+    rows = [(0.0, 0.80, 3.4, 0.0), (0.025, 0.93, 3.0, 0.04), (0.13, 1.0, 2.7, 0.14), (0.30, 0.99, 2.5, 0.30),
+            (0.45, 0.88, 2.3, 0.5), (0.57, 0.66, 2.1, 0.65), (0.66, 0.40, 2.0, 0.65), (0.725, 0.22, 2.0, 0.4),
+            (0.775, 0.15, 2.0, 0.12), (0.81, 0.16, 2.0, 0.0), (0.85, 0.32, 2.0, 0.05), (0.91, 0.52, 2.0, 0.0),
+            (0.965, 0.66, 2.0, 0.0), (0.95, 0.62, 2.0, 0.0), (0.90, 0.36, 2.0, 0.0)]  # the last three: the ruffle's lip, then in
+    ruffle_from = 10  # rows from here are the ruffle: lobed, and flopped
+    bm = bmesh.new()
+    rings = []
+    for n, (zt, rt, sq, depth) in enumerate(rows):
+        zt_ = zt * h
+        f = max(0.0, zt) ** 2
+        cx, cy = lean.x * f, lean.y * f
+        ring = []
+        for i in range(segs):
+            th = 2 * math.pi * i / segs
+            c, sn = math.cos(th), math.sin(th)
+            crease = 0.7 * abs(math.sin(k1 * th / 2 + p1 + 0.5 * zt)) + 0.3 * abs(math.sin(k2 * th / 2 + p2))
+            r = rt * (1 - depth * (crease - 0.45)) * (1 + 0.07 * math.cos(th - belly) * (1 - zt))
+            z = zt_
+            if n >= ruffle_from:
+                lobe = math.cos(lobes * th + lp)
+                r *= 1 + 0.06 * lobe * (n - ruffle_from) / 2
+                z += 0.05 * h * lobe * (n - ruffle_from) / 2 - 0.10 * h * max(0.0, math.cos(th - flop)) * (n - ruffle_from) / 2
+                shift = 0.16 * w * (n - ruffle_from + 1) / 5
+                px, py = cx + shift * math.cos(flop), cy + shift * math.sin(flop)
+            else:
+                px, py = cx, cy
+            e = 2 / sq
+            ring.append(bm.verts.new((px + r * w / 2 * math.copysign(abs(c) ** e, c),
+                                      py + r * d / 2 * math.copysign(abs(sn) ** e, sn), z)))
+        rings.append(ring)
+    for lower, upper in zip(rings, rings[1:]):
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((lower[i], lower[j], upper[j], upper[i]))
+    base = bm.verts.new((0, 0, 0))
+    mid = bm.verts.new((lean.x * 0.8 + 0.1 * w * math.cos(flop), lean.y * 0.8 + 0.1 * w * math.sin(flop), 0.86 * h))
+    for i in range(segs):
+        j = (i + 1) % segs
+        bm.faces.new((rings[0][j], rings[0][i], base))
+        bm.faces.new((rings[-1][i], rings[-1][j], mid))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    obj = _obj(name, bm, at, coll, mat)
     obj.data.shade_smooth()
+    # the tie: a turn of rope round the neck, a knot and two short ends
+    ox, oy = at[0], at[1]
+    zt = 0.79 * h + at[2]
+    nx, ny = lean.x * 0.79 ** 2, lean.y * 0.79 ** 2
+    rope = tie or _mat.pbr("SackTie", "#6b4e2a", rough=0.9)
+    r = 0.16 * min(w, d) / 2 + 0.012
+    ka = rnd.uniform(0, 6.283)  # where the knot is
+    ux, uy = math.cos(ka), math.sin(ka)
+    kx, ky = ox + nx + r * ux, oy + ny + r * uy
+    parts = [torus(name + "Tie", major=r, minor=0.016, segments=20, sides=8, at=(ox + nx, oy + ny, zt), mat=rope),
+             blob(name + "Knot", size=(0.055, 0.055, 0.05), at=(kx, ky, zt), base=False, detail=2, mat=rope)]
+    for sg in (-1, 1):
+        parts.append(sweep(name + "End", [(kx, ky, zt), (kx + 0.035 * ux - sg * 0.02 * uy, ky + 0.035 * uy + sg * 0.02 * ux, zt - 0.03),
+                                          (kx + 0.06 * ux - sg * 0.05 * uy, ky + 0.06 * uy + sg * 0.05 * ux, zt - 0.08)],
+                           radius=0.011, profile_sides=6, mat=rope))
+    for part in parts:
+        part.data.shade_smooth()
+    obj = join([obj, *parts], name)
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0002)
+    bm.to_mesh(obj.data)
+    bm.free()
     return obj
 
 
