@@ -728,8 +728,8 @@ def stone(name, size=(0.5, 0.4, 0.3), at=(0, 0, 0), seed=0, mat=None, coll=None,
 
 def plank(name, a, b, width=0.15, thick=0.04, seed=0, mat=None, coll=None, normal=None):
     """A board or timber from point `a` to point `b`, `width` across and `thick` through: a slight bow, ends
-    sawn a little off square, one corner chipped, a wobbling surface. For timber frames, fences, floors, doors,
-    shelves, beams and rafters (give each its own `seed`). `normal` is the way the board's face points (its
+    sawn a little off square, one corner chipped (as much as on a 15 cm board at most), a wobbling surface.
+    For timber frames, fences, floors, doors, shelves, beams and rafters (give each its own `seed`). `normal` is the way the board's face points (its
     thickness runs along it): default up for a board that lies down, -Y for an upright one. The origin is
     the middle of the board. Call `finish()` after, as for any hard part (with `uneven` for chips and wear)."""
     a, b = Vector(a), Vector(b)
@@ -747,6 +747,7 @@ def plank(name, a, b, width=0.15, thick=0.04, seed=0, mat=None, coll=None, norma
     cut = [(rnd.uniform(-0.25, 0.25), rnd.uniform(-0.3, 0.3)) for _ in range(2)]  # each end's slant, across and through
     bow, bow_w = length * rnd.uniform(0.008, 0.02) * rnd.choice((-1, 1)), length * rnd.uniform(0.0, 0.006) * rnd.choice((-1, 1))
     grow = rnd.uniform(-0.04, 0.04)
+    chip = min(width, 0.15)  # a chip is a bite out of a board's edge: wide boards get no bigger one than a 15 cm board
     for v in bm.verts:
         x, y, z = v.co
         at_end = abs(abs(z) - length / 2) < 1e-6
@@ -755,8 +756,8 @@ def plank(name, a, b, width=0.15, thick=0.04, seed=0, mat=None, coll=None, norma
             slant = cut[0 if sgn < 0 else 1]
             z += sgn * (x * slant[0] + y * slant[1]) * 0.5
             if sgn == end and abs(x) > width * 0.45 and abs(y) > thick * 0.45 and (x > 0, y > 0) == (corner[0] > 0, corner[1] > 0):
-                z -= sgn * width * rnd.uniform(0.2, 0.45)  # the chipped corner
-                x -= math.copysign(width * 0.15, x)
+                z -= sgn * chip * rnd.uniform(0.2, 0.45)  # the chipped corner
+                x -= math.copysign(chip * 0.15, x)
         arch = 1 - (2 * z / length) ** 2
         x = x * (1 + grow * 2 * z / length) + bow_w * arch
         y += bow * arch
