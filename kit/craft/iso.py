@@ -35,6 +35,49 @@ NAMES = {
     8: ["S", "SW", "W", "NW", "N", "NE", "E", "SE"],
     16: ["S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW", "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE"],
 }
+# The paint stage (blender/paint.py) repaints a render from its passes the way an artist would. These are its
+# knobs and defaults; a style preset below changes some, and the profile's `paint` changes any.
+PAINT = {
+    "ss": 2,  # paint at this many times the cell's size, then average down: 1 is crisp pixels
+    "bands": 3,  # tones per material, 2-4: shadow, (mid,) light
+    "cuts": None,  # lit amount (0..1) where each tone starts: a list of bands - 1 numbers, None for the defaults
+    "soft": 0.0,  # width of the step between tones in lit amount: 0 is a crisp edge, 0.15 a painted one
+    "flat": 0.75,  # pull each part's colour toward its own average: 0 keeps the render's noise, 1 is one flat colour
+    "turn": -45.0,  # degrees the painted light is turned from the sun: the left face then catches light too
+    "raise": -15.0,  # degrees its elevation is changed: lower lights the camera-facing faces more
+    "gain": 1.2,  # brightness of all tones (the lit render has exposure and a punchy look; this stands in for them)
+    "cast": 3.0,  # angle of the light casting the shadows on the model itself: small is a hard edge
+    "blur": 1,  # px the model's own cast shadows are rounded by: small specks of shadow vanish
+    "ambient": 0.12,  # sky light in the shade: up-facing shade is lighter than down-facing
+    # the tone ramps, per step: hue turns toward `hue` by at most `shift` degrees (greys take it whole), value and
+    # saturation are scaled: shade goes cooler, darker, richer, light warmer, brighter, paler
+    "shadow": {"hue": 255, "shift": 24, "value": 0.58, "sat": 1.12},
+    "light": {"hue": 50, "shift": 16, "value": 1.12, "sat": 0.85},
+    # sel-out lines: sel 1 is the colour of the part darkened (0 is the flat outline colour), dark the value kept,
+    # sat the saturation boost, heavy the extra px on the side away from the light, lit how much of the line
+    # stays on the lit edge, inner how strong the lines between parts are, folds the lines on sharp creases
+    "lines": {"sel": 1.0, "dark": 0.36, "sat": 1.35, "heavy": 1.0, "lit": 0.5, "inner": 0.8, "folds": 0.0},
+    "ground": 0.5,  # ground tiles: how far apart their tones are, as a share of a unit's
+    "floor": 0.07,  # the darkest value: nothing is pure black
+    "rim": 0.6,  # a bright pixel along the silhouette toward the light
+    "spec": 0.7,  # strength of the specular dots, and the glossy light they need
+    "spec_cut": 0.3,
+    # grain at the band edges, on the surface (never swims): ragged moves the edges, tone varies the colour a
+    # little, size is px, stroke how long brush strokes run along a part; mode brush or dither
+    "grain": {"ragged": 0.04, "tone": 0.03, "size": 3.0, "stroke": 2.0, "mode": "brush"},
+    "snap": 1,  # 1: each pixel is one painted tone, bands and lines stay crisp; 0: pixels average what is in them
+    "edge": 2.5,  # alpha crispness: 1 keeps the supersampled anti-aliasing, higher cuts it to a pixel
+}
+STYLES = {  # preset -> overrides of PAINT; "rendered" is not painted at all: the lit, denoised render
+    "rendered": None,
+    "painted": {},
+    "pixel": {"ss": 1, "flat": 1.0, "ambient": 0.1, "soft": 0.0, "spec": 1.0, "rim": 0.8,
+              "grain": {"ragged": 0.1, "tone": 0.0, "size": 2.0, "mode": "dither"}},
+    "gouache": {"bands": 4, "snap": 1, "flat": 0.5, "ambient": 0.16, "rim": 0.4, "spec": 0.5, "gain": 1.15,
+                "shadow": {"hue": 270, "shift": 38, "value": 0.6, "sat": 1.25}, "light": {"hue": 48, "shift": 24, "value": 1.1, "sat": 1.0},
+                "lines": {"sel": 1.0, "dark": 0.5, "sat": 1.2, "heavy": 0.0, "lit": 0.1, "inner": 0.45, "folds": 0.0},
+                "grain": {"ragged": 0.16, "tone": 0.13, "size": 3.0, "stroke": 3.0, "mode": "brush"}},
+}
 AZIMUTH = 45.0  # camera azimuth (as in scene.orbit_point): the camera stands at +X, -Y, looking at the origin
 SNAP = 8  # cells and anchors are multiples of this many px
 
@@ -55,9 +98,12 @@ class Profile:
     # Ink: lines between parts and round the silhouette. thickness in whole px; inner False keeps only the
     # outer outline (small pixel-art sprites, where inner lines fill thin limbs).
     outline: dict = field(default_factory=lambda: {"on": True, "thickness": 1.0, "color": "#1a0f08", "inner": True})
-    style: str = "painted"  # "painted": anti-aliased with ink; "pixel": 1x, no anti-aliasing, a small palette
+    # "rendered": the lit, denoised render with ink; "painted", "pixel", "gouache": repainted in flat hue-shifted tones
+    # with coloured lines (see PAINT). `paint` changes single knobs of the style's preset: {"bands": 2}.
+    style: str = "rendered"
     shadow: str = "baked"  # "baked" into the colour sheet, or "separate" in <id>.shadow.png
     shadow_opacity: float = 0.5  # how dark the shadow is where it falls (black at this alpha), baked or separate
+    paint: dict = field(default_factory=dict)
     colors: int = 24  # palette size of the pixel style
     variants: int = 1  # ground tiles rendered per `--tile` (a sheet of seamless variants); `--variants N` beats this
     # Per clip name, overrides of the name-based defaults: {"shoot": {"frames": "keys", "fps": 12, "loop": false,
@@ -90,6 +136,10 @@ class Profile:
             if key == "clips":  # {clip name: settings}: the names are the script's, not a fixed set
                 setattr(p, key, dict(value))
                 continue
+            if key == "paint":  # nested knobs: checked against PAINT
+                merge_paint(PAINT, value, "paint")
+                setattr(p, key, value)
+                continue
             if isinstance(getattr(p, key), dict):
                 extra = sorted(set(value) - set(getattr(p, key)))
                 if extra:
@@ -102,8 +152,9 @@ class Profile:
     def check(self):
         if self.facings not in NAMES:
             raise ValueError(f"facings must be one of {sorted(NAMES)}, not {self.facings}")
-        if self.style not in ("painted", "pixel"):
-            raise ValueError(f'style must be "painted" or "pixel", not {self.style!r}')
+        if self.style not in STYLES:
+            raise ValueError(f"style must be one of {', '.join(STYLES)}, not {self.style!r}")
+        paint_settings(self)
         if self.shadow not in ("baked", "separate"):
             raise ValueError(f'shadow must be "baked" or "separate", not {self.shadow!r}')
         if isinstance(self.variants, bool) or not isinstance(self.variants, int) or not 1 <= self.variants <= 64:
@@ -117,6 +168,36 @@ class Profile:
 
     def to_dict(self):
         return asdict(self)
+
+
+def merge_paint(base, over, path):
+    """`base` with the knobs of `over` laid on it (nested one level); a typo is a ValueError."""
+    if not isinstance(over, dict):
+        raise ValueError(f"{path} must be an object")
+    bad = sorted(set(over) - set(base))
+    if bad:
+        raise ValueError(f"unknown {path} knob(s) {', '.join(bad)}; known: {', '.join(base)}")
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = merge_paint(base[k], v, f"{path}.{k}") if isinstance(base[k], dict) else v
+    return out
+
+
+def paint_settings(profile):
+    """The paint stage's knobs for a profile: PAINT, then its style's preset, then its own `paint`, plus `ink`
+    (the outline colour). None for the "rendered" style, which is not painted."""
+    preset = STYLES[profile.style]
+    if preset is None:
+        return None
+    look = merge_paint(merge_paint(PAINT, preset, f"style {profile.style}"), profile.paint, "paint")
+    if look["ss"] not in (1, 2, 3, 4) or look["bands"] not in (2, 3, 4):
+        raise ValueError("paint.ss must be 1-4 and paint.bands 2-4")
+    if look["cuts"] is not None and len(look["cuts"]) != look["bands"] - 1:
+        raise ValueError(f"paint.cuts needs {look['bands'] - 1} numbers for {look['bands']} bands")
+    if look["grain"]["mode"] not in ("brush", "dither"):
+        raise ValueError('paint.grain.mode must be "brush" or "dither"')
+    look["ink"] = profile.outline["color"]
+    return look
 
 
 def load(path):

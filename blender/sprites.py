@@ -17,7 +17,8 @@ catcher, ink lines, a team-colour mask. Writes into spec["out"]:
 
 Passes (each over every clip, frame and facing, one scene setup, persistent data): the model alone, the
 shadow (model hidden from the camera, still casting; ground catcher visible), a silhouette/mask pass (Team
-emits white, everything else black) and an ink pass. Ink is not Freestyle, which costs about 0.45 s of fixed
+emits white, everything else black) and an ink pass. Styles other than "rendered" replace the model, mask and
+ink passes with one render of ingredients (colour, normals, ids, the key light alone) that paint.py repaints. Ink is not Freestyle, which costs about 0.45 s of fixed
 overhead per render in Blender 5.2 (a minute and a half for a soldier): every object and material gets a flat
 colour, rendered at 2x, and a line is drawn wherever the colour changes, which includes the silhouette. An
 object with the custom property ink = False draws no lines (a muzzle flash). A frame is the model over its shadow when shadows are baked.
@@ -46,6 +47,7 @@ import craft
 import craft.load
 import craft.render
 import craft.scene
+import paint
 from craft import iso, mat, mesh
 from imgtext import label, text_at, text_width
 
@@ -328,14 +330,13 @@ def setup_render(prof, cell, anchor, tmp):
     gpu = craft.render.gpu()
     cy.device = "GPU" if gpu else "CPU"
     say("render device:", gpu or "CPU")
-    pixel = prof.style == "pixel"
     cy.samples = SAMPLES
     cy.use_adaptive_sampling = False
     cy.seed, cy.use_animated_seed = 0, False
     cy.use_denoising = True
     cy.denoiser = "OPENIMAGEDENOISE"
     cy.denoising_input_passes = "RGB_ALBEDO_NORMAL"
-    cy.filter_width = 0.01 if pixel else 1.5  # pixel style: one sample position per pixel, no anti-aliasing
+    cy.filter_width = 1.5
     cy.max_bounces, cy.diffuse_bounces, cy.glossy_bounces = 3, 2, 2
     cy.transmission_bounces = cy.volume_bounces = 0
     cy.transparent_max_bounces = 8
@@ -380,17 +381,18 @@ def read_rgba(path):
     return np.rint(buf.reshape(h, w, 4)[::-1] * 255.0).astype(np.uint8)
 
 
-def run_pass(tag, clips, turn, prof, nf, ids, tmp):
-    """Render `ids` (facing indices) of every frame of every clip. Returns {(clip, frame, facing): array}."""
+def run_pass(tag, clips, turn, prof, nf, ids, tmp, render=render_to_array, ext="png"):
+    """Render `ids` (facing indices) of every frame of every clip. Returns {(clip, frame, facing): what `render`
+    makes of the file it is given: an array}."""
     out = {}
-    path = os.path.join(tmp, tag + ".png")
+    path = os.path.join(tmp, f"{tag}.{ext}")
     for ci, clip in enumerate(clips):
         with pose_clip(clip):
             for fi, f in enumerate(clip["frames"]):
                 set_frame(f)
                 for k in ids:
                     turn.rotation_euler.z = math.radians(iso.facing_angle(prof, k, nf))
-                    out[(ci, fi, k)] = render_to_array(path)
+                    out[(ci, fi, k)] = render(path)
     return out
 
 
@@ -449,11 +451,10 @@ def swap_for_ids(objs):
     return n
 
 
-def ink_coverage(ids, ss, thickness, inner=True, thin=False):
+def ink_coverage(ids, ss, thickness, inner=True):
     """How much ink each final pixel gets, 0..1 (cell size), from an ID render `ss` times larger: a line
     wherever the part changes between neighbouring pixels (the background is a part), `thickness` px wide.
-    `inner` False keeps only the silhouette. `thin` marks one pixel of each boundary, not both (the pixel
-    style): the background pixel beside the sprite, else the later of the two."""
+    `inner` False keeps only the silhouette."""
     a = ids[:, :, 3] >= 128
     q = np.rint(ids[:, :, :3].astype(np.float32) / 17).astype(np.int32)
     key = np.where(a, (q[:, :, 0] << 8 | q[:, :, 1] << 4 | q[:, :, 2]) + 1, 0)
@@ -464,12 +465,8 @@ def ink_coverage(ids, ss, thickness, inner=True, thin=False):
         d = (key[sl_a] != key[sl_b]) & ~wild[sl_a] & ~wild[sl_b]
         if not inner:
             d &= (key[sl_a] == 0) | (key[sl_b] == 0)
-        if thin:
-            line[sl_a] |= d & (key[sl_a] == 0) | d & (key[sl_b] != 0)
-            line[sl_b] |= d & (key[sl_b] == 0) & (key[sl_a] != 0)
-        else:
-            line[sl_a] |= d
-            line[sl_b] |= d
+        line[sl_a] |= d
+        line[sl_b] |= d
     for _ in range(max(0, round(thickness) - 1)):
         grown = line.copy()
         grown[1:] |= line[:-1]
@@ -566,11 +563,11 @@ def flip(arr):
 # ---------------------------------------------------------------- frames to sheets
 
 
-def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel):
+def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel, hard_shadow=False):
     """Final per-frame arrays from the raw passes: colour (with or without baked shadow), shadow, team,
     and the silhouette used by the checks. Keys are (clip, frame, facing)."""
     cw, ch = cell
-    colour, shadow, team, sil, raw, inked = {}, {}, {}, {}, {}, {}
+    colour, shadow, team, sil, raw = {}, {}, {}, {}, {}
     uniq = {k: k for k in ids}
     if mirror:
         for k in range(nf):
@@ -589,11 +586,11 @@ def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel):
         raw[key] = (c[:, :, 3].copy(), m[:, :, 3].copy(), s[:, :, 3].copy())
         cov = None
         if "ink" in passes:
-            cov = ink_coverage(passes["ink"][src], 1 if pixel else INK_SS, prof.outline["thickness"], prof.outline["inner"], pixel)
+            cov = ink_coverage(passes["ink"][src], INK_SS, prof.outline["thickness"], prof.outline["inner"])
             cov = cov[:, ::-1] if flipped else cov
         # shadow: black, as strong as the profile says, faded out toward the border (sky haze reaches it)
         sa = s[:, :, 3] / 255.0 * ramp[:, :, 0] * prof.shadow_opacity
-        if pixel:
+        if hard_shadow:
             sa = np.where(sa > 0.12, prof.shadow_opacity, 0.0)
         s = np.zeros((ch, cw, 4), np.uint8)
         s[:, :, 3] = np.rint(sa * 255)
@@ -605,12 +602,11 @@ def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel):
         if pixel:
             c[:, :, 3] = np.where(c[:, :, 3] >= 128, 255, 0)
         clear_noise(c)
-        if cov is not None and not pixel:
+        if cov is not None:
             ink_layer = np.zeros_like(c)
             ink_layer[:, :, :3] = hex_rgb(prof.outline["color"])
             ink_layer[:, :, 3] = np.rint(cov * INK_ALPHA * 255)
             c = over(ink_layer, c)
-        inked[key] = cov
         colour[key] = c
         sil[key] = m[:, :, 3] >= 128
         t = m.copy()
@@ -622,12 +618,8 @@ def assemble(prof, clips, nf, ids, mirror, passes, cell, pixel):
     pal = None
     if pixel:
         order = list(colour)
-        q, pal = quantise([colour[k] for k in order], prof.colors - (1 if prof.outline["on"] else 0))
+        q, pal = quantise([colour[k] for k in order], prof.colors)
         colour = dict(zip(order, q))
-        if prof.outline["on"]:  # the ink keeps its exact colour: it has a palette slot of its own
-            ink = (*hex_rgb(prof.outline["color"]), 255)
-            for k, v in colour.items():
-                v[inked[k] > 0] = ink
     if prof.shadow == "baked":
         colour = {k: over(v, shadow[k]) for k, v in colour.items()}
     return colour, shadow, team, sil, raw, pal
@@ -1253,11 +1245,16 @@ def tile_main(prof, out, name):
     if n > 1 and not seeds:
         warns.append(f"--variants {n}: no material uses iso.tile_seed (iso.variant_noise), so the {n} tiles come out identical")
     t = time.time()
+    look = iso.paint_settings(prof)
     arrs = []
     for v in range(n):
         for nd in seeds:
             nd.outputs[0].default_value = v  # the variant's seed
-        arrs.append(render_to_array(os.path.join(tmp, "tile.png")))
+        if look:
+            with paint.ingredients(prof, look):
+                arrs.append(paint.render_tile(os.path.join(tmp, "tile.exr"), prof, look, cell))
+        else:
+            arrs.append(render_to_array(os.path.join(tmp, "tile.png")))
     shutil.rmtree(tmp, ignore_errors=True)
     cw, ch = cell
     render_s = time.time() - t
@@ -1364,7 +1361,8 @@ def main():
             say(f"clip {c['name']}: {len(c['frames'])} frames @ {c['fps']:g} fps{', loop' if c['loop'] else ''}"
                 f"{', moves' if c['moves'] else ''}, samples source frames {fmt_frames(c['frames'])}"
                 f" (frames: {c['where']['frames']}, fps: {c['where']['fps']}); keyed on {fmt_frames(c['keys'])}")
-    pixel = prof.style == "pixel"
+    pixel = prof.style == "pixel"  # one shared palette
+    look = iso.paint_settings(prof)  # None: the style is "rendered"
     with_team = has_team()
     TEAM_PARTS[:] = find_team_parts()
     if with_team:
@@ -1379,8 +1377,16 @@ def main():
     try:
         t = time.time()
         ground.visible_camera = False  # the colour pass is the model alone; the ground only bounces light
-        passes["color"] = run_pass("color", clips, turn, prof, nf, ids, tmp)
-        times["colour"] = time.time() - t
+        if look:
+            sizes = paint.assign_ids(objs)
+            paint.add_aovs()
+            with paint.ingredients(prof, look):
+                painted = run_pass("paint", clips, turn, prof, nf, ids, tmp, ext="exr",
+                                   render=lambda path: paint.render_frame(path, prof, look, sizes, cell))
+            passes["color"], passes["mask"] = ({k: v[i] for k, v in painted.items()} for i in (0, 1))
+        else:
+            passes["color"] = run_pass("color", clips, turn, prof, nf, ids, tmp)
+        times["paint" if look else "colour"] = time.time() - t
         t = time.time()
         ground.visible_camera = True
         sc.cycles.samples = 16
@@ -1390,29 +1396,29 @@ def main():
         ground.is_shadow_catcher = True
         passes["shadow"] = run_pass("shadow", clips, turn, prof, nf, list(range(nf)), tmp)
         times["shadow"] = time.time() - t
-        t = time.time()
         for o in objs:
             o.visible_camera = True
         ground.visible_camera = False
-        sc.view_settings.view_transform, sc.view_settings.look, sc.view_settings.exposure = "Raw", "None", 0.0
-        sc.cycles.samples = MASK_SAMPLES
-        sc.cycles.use_denoising = False
-        swap_for_mask(objs)
-        passes["mask"] = run_pass("mask", clips, turn, prof, nf, ids, tmp)
-        times["mask"] = time.time() - t
-        if prof.outline["on"]:
+        if not look:  # the painted styles read the team mask and the ids from their own render
             t = time.time()
-            ss = 1 if pixel else INK_SS
-            sc.render.resolution_percentage = 100 * ss
-            sc.cycles.samples = 1
-            sc.cycles.filter_width = 0.01  # one sample a pixel: parts meet in a hard edge, no blended colours
-            swap_for_ids(objs)
-            passes["ink"] = run_pass("ink", clips, turn, prof, nf, ids, tmp)
-            times["ink"] = time.time() - t
+            sc.view_settings.view_transform, sc.view_settings.look, sc.view_settings.exposure = "Raw", "None", 0.0
+            sc.cycles.samples = MASK_SAMPLES
+            sc.cycles.use_denoising = False
+            swap_for_mask(objs)
+            passes["mask"] = run_pass("mask", clips, turn, prof, nf, ids, tmp)
+            times["mask"] = time.time() - t
+            if prof.outline["on"]:
+                t = time.time()
+                sc.render.resolution_percentage = 100 * INK_SS
+                sc.cycles.samples = 1
+                sc.cycles.filter_width = 0.01  # one sample a pixel: parts meet in a hard edge, no blended colours
+                swap_for_ids(objs)
+                passes["ink"] = run_pass("ink", clips, turn, prof, nf, ids, tmp)
+                times["ink"] = time.time() - t
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     t = time.time()
-    colour, shadow, team, sil, raw, pal = assemble(prof, clips, nf, ids, mirror, passes, cell, pixel)
+    colour, shadow, team, sil, raw, pal = assemble(prof, clips, nf, ids, mirror, passes, cell, pixel, bool(look and look['snap']))
     mirrored = {k for k in range(nf) if mirror and k not in ids}
     strips = [(ci, k) for ci in range(len(clips)) for k in range(nf)]
     lengths = [len(clips[ci]["frames"]) for ci, k in strips]
