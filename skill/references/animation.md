@@ -129,5 +129,7 @@ move speed: stride length per cycle = speed × cycle seconds.
 
 ## Export clips
 
+Roblox takes one animation per FBX: `export --for roblox --clip walk`, once per clip (`references/export.md`).
+
 Each `anim.clip` is one animation in glTF and one take in FBX. Name clips what the game expects (`idle`, `walk`,
 `attack`, `death`). `blender-craft export` re-imports and fails if animations went missing.

@@ -71,7 +71,9 @@ parts on `rig.attach`.
 | Web / three.js prop | 1k–10k; hero model up to 50k |
 | Mobile game prop / character | 300–3k / 3k–10k |
 | PC game prop / character | 2k–20k / 20k–80k |
+| Roblox prop / character | 1k-6k / 3k-5k (toy-factory's); Roblox's limit is 20k per mesh |
 | Pre-rendered sprite or still | no limit that matters; keep it under a few million |
 
-`inspect` reports triangles per object and in total. Bevel segments and subdivision levels are where budgets
+For Roblox, scale is in studs (1 stud = 0.28 m, a player about 5 studs) and a part that turns has its origin at
+the joint: see `references/export.md`. `inspect` reports triangles per object and in total. Bevel segments and subdivision levels are where budgets
 go; lower them first.

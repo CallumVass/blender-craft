@@ -5,10 +5,11 @@ description: >-
   and check them by rendering and looking: a contact sheet of views, clay and wireframe passes, animation
   filmstrips and onion skins, and a technical inspect. Covers modelling, materials and texturing, lighting,
   rigging, keyframe animation and loops, renders and turntables, glTF/GLB/FBX export for three.js, game engines
-  and the web, and pre-rendered isometric 2D sprite sheets (Commandos, Age of Empires, Rise of Nations style:
+  and the web, Roblox models (studs, FBX, per-part colours, parts.json, anchors, rigs), and pre-rendered isometric 2D sprite sheets (Commandos, Age of Empires, Rise of Nations style:
   facings, animation clips, team colour, shadows, ground tiles, a JSON atlas for PixiJS and Phaser). Use when
   asked to model, sculpt, build, texture, light, rig, animate, render or export anything in Blender or 3D
-  ("make a 3D model of…", "animate this", "make a .glb of…", "render sprites for…", "isometric sprites").
+  ("make a 3D model of…", "animate this", "make a .glb of…", "a model for Roblox", "render sprites for…",
+  "isometric sprites").
 ---
 
 # blender-craft
@@ -23,7 +24,7 @@ blender-craft run build.py [--save out.blend] [-- args]
 blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref] [--az DEG]
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
-blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
+blender-craft export build.py|file.blend --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip NAME]]
 blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile [--variants N]]
                        [--zoom [clip/facing/frame]] [--with other.json] [--to dir]
                                                # isometric 2D sprite sheets: atlas JSON, team mask, shadows, checks, previews
@@ -52,7 +53,7 @@ Work in this order, and `look` after every step. Don't move on while the current
    hard-surface part so edges catch light. Check the clay tile: it should look good with no materials.
 4. **Materials:** `mat.pbr` with real albedo, then `vary()` on everything and `wear()` or `bumps()` where it
    fits. Image textures from Poly Haven for stone, wood, ground and fabric that must look real.
-   **For a glTF/FBX export** the procedural ones (`vary`, `wear`, `grain`, `bumps`) don't survive: give
+   **For a glTF/FBX/Roblox export** the procedural ones (`vary`, `wear`, `grain`, `bumps`) don't survive: give
    parts their own plain colours (planks in two or three shades), put detail in geometry (grooves, rivets,
    straps), or use image textures with UVs. Decide this before modelling detail. (Pre-rendered sprites keep
    them: the renderer is Cycles.)
@@ -137,6 +138,16 @@ three team colours and, with `--with other.json`, beside other assets. Read `ref
 are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas. Model for the hand-made
 look too (irregular shapes, chunky silhouettes, a chosen colour per part) and hold key poses (`frames="keys"`).
 
+## Roblox
+
+For a Roblox game's models: build in metres as usual (or `--studs`), one mesh per colour with flat colours, bottom
+centre on the origin, `obj["joint"] = (x, y, z)` on a part that turns, `anchor_<name>` empties for points the game
+needs, then `blender-craft export build.py --to out/x.fbx --for roblox`. It converts at 1 stud = 0.28 m, writes
+`x.parts.json` (colours, triangles per mesh against the 20,000 limit, glow parts, pivots, anchors), re-imports the
+FBX and checks size, front on Roblox -Z and bottom at y 0, and warns about what Roblox will mishandle. Read the
+Roblox section of `references/export.md` first; `examples/roblox_crate.py` is the worked one. Uploading, loading
+and colouring in the game: the `roblox` skill.
+
 ## Live in the person's Blender (Blender MCP)
 
 Headless is the default: it's repeatable, needs nothing open, and runs in parallel. When the `blender` MCP
@@ -158,6 +169,6 @@ what still looks weak. Licences: Poly Haven assets are CC0; note any you used in
 - `references/modelling.md`: real sizes, form rules, which technique for which shape, game budgets.
 - `references/look-and-light.md`: material values, wear and texture, lighting recipes, cameras, styles.
 - `references/animation.md`: timing, the principles in practice, walk and idle cycles, rigs.
-- `references/export.md`: glTF/GLB, FBX for engines, three.js, checks.
+- `references/export.md`: glTF/GLB, FBX for engines, three.js, Roblox, checks.
 - `references/sprites.md`: isometric 2D sprites: profile, scale, facings, clips, shadows, tiles, atlas, loading.
 - `references/bpy-5.md`: Blender 5 API changes and headless gotchas. Read it when a call fails.
