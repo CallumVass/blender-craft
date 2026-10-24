@@ -11,7 +11,7 @@ went missing.
 | three.js, Babylon, the web, Godot | `.glb` | one file, textures inside; `--draco` shrinks meshes (the loader needs the Draco decoder) |
 | Unity, Unreal | `.fbx` | scale and axes are handled by the exporter; each clip is a take |
 | 3D printing, CAD, other tools | `.obj` or `.stl` | static only, no materials worth keeping |
-| A 2D game | sprite sheets rendered from Blender | see below |
+| A 2D game | sprite sheets rendered from Blender | `blender-craft sprites`, see `references/sprites.md` |
 
 ## What survives glTF and FBX
 
@@ -38,9 +38,5 @@ went missing.
 
 ## Sprites for a 2D game
 
-Render from an orthographic camera at the game's angle (isometric 2:1 is 30° elevation, 45° azimuth), with a
-transparent film, a fixed pixel scale per world unit, and the model's ground point always on the same pixel.
-Render each facing (8 directions: rotate the model, not the camera, so the light stays put) and each animation
-frame, then pack the frames into a sheet with a JSON index. A team-colour mask is a second pass with every
-material overridden: emission white on the team-coloured parts, black elsewhere. Strata's
-`~/dev/strata/tools/sprites/render.py` does all of this and is the reference implementation.
+`blender-craft sprites` renders sprite sheets, a TexturePacker JSON atlas, a team mask and shadows for pre-rendered
+isometric games: see `references/sprites.md`.

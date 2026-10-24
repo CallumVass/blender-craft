@@ -1,0 +1,202 @@
+# Isometric sprites
+
+Pre-rendered 3D shown as 2D sprites in a 2:1 isometric game (Commandos, Age of Empires 2, Rise of Nations).
+You build the model with the kit, run one command, and get engine-ready sheets:
+
+```sh
+blender-craft sprites examples/iso_soldier.py              # a unit: 8 facings, every action is a clip
+blender-craft sprites examples/iso_house.py                # a building: iso.mark(...) in the script, one picture
+blender-craft sprites examples/iso_grass.py --tile         # a ground tile
+```
+
+It writes `sprites/<id>/` beside the script (or `--to dir`): the sheets, a JSON atlas and `preview/`. **Read
+`preview/clip-<clip>.png` and `preview/game.png` every time**, fix the script, run again. It exits 1 on errors,
+so run it until it is clean. `blender-craft sprites --help` lists every option.
+
+## One profile per game
+
+Art looks "out of sync" when units and buildings were rendered with different cameras, scales or lights. So
+every asset of a game is rendered with one `sprites.json`, decided once and kept with the game:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `tile_px`, `tile_m` | 64, 1.5 | width of a tile's diamond in px, and metres along a tile's side |
+| `elevation` | 30 | camera angle; 30 gives exact 2:1 diamonds |
+| `facings` | 8 | directions a unit turns through (1, 4, 8, 16) |
+| `sun` | azimuth 315, elevation 55 | where the light is in the picture: 0 up, 90 right, 315 upper left |
+| `look` | `AgX - Punchy`, exposure 0.5 | colour management |
+| `outline` | on, 1 px, `#1a0f08`, `inner` true | ink between parts and round the silhouette |
+| `style` | `painted` | or `pixel` |
+| `shadow` | `baked` | or `separate`; `shadow_opacity` 0.5 |
+
+`--profile file.json`, else `./sprites.json` if it exists, else the defaults; the command prints which. Fields
+nest-merge with the defaults, and a typo is an error. A build script reads it with `iso.profile()` (a 2x2 house
+is `2 * iso.profile().tile_m` wide), so its size follows the game's scale. Never set a scale per asset.
+
+## Projection, and why the model turns
+
+The camera is orthographic at azimuth 45, `elevation` 30, so a square tile is a diamond twice as wide as
+high. Screen x is (x + y) / sqrt 2, and up is (y - x) / sqrt 2 * sin(el) + z * cos(el). **The model's origin
+(0, 0, 0) is the ground point** and always lands on one pixel (`anchor_px` in the JSON), so every frame of every
+clip shares it: put the origin at the centre of the feet, or of a building's footprint.
+
+Facings turn the **model**, not the camera, so the light stays put on screen: the sun is in the picture, and
+every sprite is lit from the upper left. Turn the camera instead and each facing is lit from a different side,
+which no game can hide. Index 0 faces the viewer (the model's front, -Y, points at the camera), then clockwise
+on screen: S, SW, W, NW, N, NE, E, SE (16: S, SSW, SW, ...). `iso.facing_angle(profile, i)` is the turn.
+
+## Scale
+
+`px_per_m = tile_px / (tile_m * sqrt 2)` = 30.2: a 1.8 m person is **47 px** tall at the defaults, a vertical
+metre is 26 px, one pixel is about 3.5 cm. Nothing below that exists: a button or an eye is one pixel or none.
+`game.png` shows the figure outline and one tile to the same scale.
+
+- **Units are exaggerated**, buildings are not: a head about a fifth of the height, hands and boots chunky,
+  weapons 1.3x. At 47 px true proportions read as a stick figure.
+- **Buildings are true-ish but chunky:** timbers about twice their thickness, a steep roof, doors and windows
+  larger than life. A 2x2-tile house is 3 m wide: a cottage; make it tall rather than wide.
+
+## Readable at small sizes
+
+Judge the 1x row of `game.png` first, 2x second. In order:
+
+- **Silhouette:** would you know it from the shadow? A rifle sticking out says "soldier" and which way he faces.
+- **Value contrast:** neighbouring parts differ in lightness, not only hue: light jacket, darker trousers,
+  near-black boots, a pale pack. Grey-green on green grass vanishes.
+- **Team colour on the biggest area the camera sees** (a beret from above, a banner, an awning): material named
+  exactly `Team`. Small armbands are not enough alone.
+- **Rim and ink:** the profile adds a warm rim light and an ink line wherever one part (object or material
+  slot) meets another or the background. So split parts into separate objects or materials where you want a
+  line; a joined single-material mesh has none inside. `obj["ink"] = False` makes an object draw no lines (a
+  muzzle flash, smoke).
+- **Detail:** geometry under about 4 cm is noise. Put the budget in big forms.
+
+## Frames and fps
+
+| Action | Frames | fps |
+| --- | --- | --- |
+| idle | 4 | 4 |
+| walk | 8 | 10 |
+| run | 8 | 12 |
+| attack, shoot | 6 | 10 |
+| death | 6-8 | 8 |
+| hit | 4 | 10 |
+
+Each action in the script is a clip, rendered over its frame range. `--frames 8` or `--frames walk=8,idle=4`
+spreads that many frames evenly (a loop never repeats its first frame at the end); `--every 3` takes every
+third source frame; `--fps walk=10`. The defaults are by action name. The unit's cycle then plays in
+`frames / fps` seconds, so a 24-frame walk at 8 frames and 10 fps takes 0.8 s, not 1 s.
+
+## Poses that read on every frame
+
+There are no in-betweens and no motion blur: each sprite frame is a pose on its own. So
+
+- Key the extremes **on frames that get sampled** (a shoot clip of 26 frames at 6 sprite frames is sampled at
+  1, 6, 11, 16, 21, 26: key the recoil on 16).
+- Exaggerate. An idle that moves 1 cm is a still image; 3-5 px of sway, a weight shift or a rifle dip reads.
+- Arms and weapon out from the torso, so the pose is visible from the back and from the sides too.
+- A one-frame effect (muzzle flash) is fine: it sits on one sampled frame.
+
+## Walking in place
+
+A walk clip must be a **treadmill**: the planted foot moves backward at one steady speed, the body stays at the
+origin, and the game moves the character forward. Build it with IK foot targets as `examples/walker.py` and
+`iso_soldier.py` do. `sprites` follows the foot bones and prints the speed that makes the planted foot stand
+still:
+
+```
+walk: move the character at 1.26 m/s (0.84 tiles/s) so the planted feet stand still:
+      stride 1.01 m x 10 fps / 8 frames
+```
+
+speed = stride x fps / frames. Move the unit at that speed (or change fps to match the speed you want: fps =
+speed x frames / stride). If the planted foot still slides more than 1 px a frame at that speed it warns, and
+more than 2 px it is an error: the foot moves unevenly, so no game speed fits. The speed is also in the JSON
+(`meta.craft.clips.walk.speed_m_s`, `speed_tiles_s`).
+
+## Shadows
+
+The shadow catcher uses the profile's sun, and the cell is sized to hold the shadow's reach.
+
+- `baked`: the shadow is in the colour sheet. Simplest, and right on flat ground.
+- `separate`: `<id>.shadow.png`, black at `shadow_opacity`, drawn **under** every sprite. Games want this: a
+  baked shadow of one unit is painted over the unit next to it, a building's shadow over the units behind
+  it, and shadows can't follow slopes, water or fog of war.
+
+## Mirroring
+
+`--mirror` renders S, SW, W, NW, N and flips them for NE, E, SE: 5 renders instead of 8. It only suits
+symmetric models: a rifle in the right hand ends up in the left, and flipped sprites are lit from the upper
+right. Shadows are rendered, not flipped, so they still fall down-right. The command warns every time.
+
+## Buildings and footprints
+
+`iso.mark("building", footprint=(2, 2))` in the script (or `--facings 1`) renders once, not turned: the axes lie
+on the tile grid, the -Y front on the lower-left face, the +X side on the lower-right. The footprint (tiles in X
+and Y) is centred on the origin, so **the anchor is the footprint's centre**; `meta.craft.footprint_tiles` and
+`footprint_px` carry it. Keep the walls inside the footprint (the roof and steps may overhang by up to half a
+tile; it warns beyond). Don't add a ground, lights or a camera: the profile has them (the script's are removed).
+
+Painter's sort: draw things in order of ground y. A unit's y is its anchor's. A building covers several rows,
+so sort it by the bottom corner of its footprint, `anchor_y + footprint_px.h / 2`: a unit whose ground y is
+above that is behind it.
+
+## Tiles
+
+`--tile` renders a ground material through the same camera and keeps the diamond: `tile_px` x `tile_px / 2`,
+cut with a hard mask that never falls on a pixel edge, so tiles meet with no gap or overlap. It must repeat:
+colour from **world-space** coordinates that are periodic every `tile_m`. `iso.periodic_noise(nt, profile,
+scale)` is a Noise Texture node that is; plain noise isn't, and shows seams. `iso.tile_plane` makes the plane.
+The command lays the tile out and compares the colour step across tile edges with the step inside a tile.
+
+## Painted or pixel
+
+- **painted** (default): Cycles with a few samples and the denoiser, anti-aliased, ink drawn at 2x and averaged
+  down. For the smooth hand-painted look of Commandos and AoE2.
+- **pixel:** rendered at 1x with no anti-aliasing, quantised to one `colors`-colour palette shared by every
+  frame of the asset, a one-pixel outline outside the silhouette. Use a smaller tile (32-48 px), simpler models
+  and `"outline": {"inner": false}` when limbs are only a few pixels wide: inner lines fill them.
+
+## Loading it
+
+`<id>.json` is TexturePacker JSON Hash: `frames` named `walk/SW/3` (clip/facing/index; a building's are
+`idle/0`), each with `frame`, `sourceSize` and a normalised `anchor` (the ground point), `animations` mapping
+`walk/SW` to its frames, and `meta` with `image`, `size`, `scale` and a `craft` block (fps and loop per clip,
+facings, `tile_px`, `px_per_m`, footprint, the team and shadow sheet names). Frames are the whole cell, untrimmed,
+so the anchor is the same in every one.
+
+PixiJS v8 (the anchor comes from the JSON):
+
+```js
+const sheet = await Assets.load('soldier.json');           // loads soldier.png beside it
+const unit = new AnimatedSprite(sheet.animations['walk/SW']);
+unit.animationSpeed = 10 / 60;                              // fps / 60
+unit.play();
+unit.position.set(x, y);                                    // the ground point, in px
+world.sortableChildren = true; unit.zIndex = y;             // painter's sort
+```
+
+Phaser 3:
+
+```js
+this.load.atlas('soldier', 'soldier.png', 'soldier.json');  // in preload
+this.anims.create({ key: 'walk-SW', frameRate: 10, repeat: -1,
+  frames: this.anims.generateFrameNames('soldier', { prefix: 'walk/SW/', start: 0, end: 7 }) });
+this.add.sprite(x, y, 'soldier').play('walk-SW').setDepth(y);   // origin is the anchor
+```
+
+The team sheet (`<id>.team.png`) has the same cells: its red channel is the team amount (alpha is the sprite).
+In a shader, `colour = mix(sprite, sprite * teamColour, mask.r)`. The shadow sheet likewise: draw it first.
+
+## Checklist
+
+- [ ] `sprites.json` exists and every asset used it (the command printed its path).
+- [ ] The model's origin is the ground point; nothing dips below z = 0; front is -Y.
+- [ ] Silhouette reads at 1x in `game.png`; neighbouring parts differ in value; `Team` is on a big area.
+- [ ] Every clip's frames show a clear pose change; keys sit on the sampled frames.
+- [ ] Walk is a treadmill; the printed game speed is what the game uses.
+- [ ] No errors (cropped frame, ground point drifts, a part dips, bad team mask, sliding foot) and the warnings
+      are understood.
+- [ ] Facing sheet rows look like one character from every side (backpack at the back, rifle on the same hand).
+- [ ] Buildings: footprint marked, anchor at its centre, walls inside it, sorted by the footprint's bottom corner.
+- [ ] Shadows `separate` if the game has anything but flat grass; `--mirror` only for symmetric models.

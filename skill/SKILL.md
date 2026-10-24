@@ -4,10 +4,11 @@ description: >-
   Make good-looking 3D models, materials, scenes and animations in Blender from Python scripts run headless,
   and check them by rendering and looking: a contact sheet of views, clay and wireframe passes, animation
   filmstrips and onion skins, and a technical inspect. Covers modelling, materials and texturing, lighting,
-  rigging, keyframe animation and loops, renders and turntables, game sprites, and glTF/GLB/FBX export for
-  three.js, game engines and the web. Use when asked to model, sculpt, build, texture, light, rig, animate,
-  render or export anything in Blender or 3D ("make a 3D model of…", "animate this", "make a .glb of…",
-  "render sprites for…").
+  rigging, keyframe animation and loops, renders and turntables, glTF/GLB/FBX export for three.js, game engines
+  and the web, and pre-rendered isometric 2D sprite sheets (Commandos, Age of Empires, Rise of Nations style:
+  facings, animation clips, team colour, shadows, ground tiles, a JSON atlas for PixiJS and Phaser). Use when
+  asked to model, sculpt, build, texture, light, rig, animate, render or export anything in Blender or 3D
+  ("make a 3D model of…", "animate this", "make a .glb of…", "render sprites for…", "isometric sprites").
 ---
 
 # blender-craft
@@ -23,6 +24,8 @@ blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trail
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj
+blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8|16|1] [--mirror] [--tile] [--to dir]
+                                               # isometric 2D sprite sheets: atlas JSON, team mask, shadows, checks, previews
 blender-craft asset search <words> [--type textures|hdris|models];  blender-craft asset get <id>   # Poly Haven, CC0
 blender-craft live build.py                   # code for the Blender MCP to run it in the open Blender
 ```
@@ -32,7 +35,7 @@ module docstrings): `scene` (reset, camera, parent, bounds, points), `mesh` (box
 finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
 emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake),
 `rig` (armature, axes, biped, skin, attach, ik), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
-still). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
+still), `iso` (the game's sprite profile, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
 
 ## The loop
 
@@ -115,6 +118,16 @@ motion. Read `references/animation.md` before animating anything.
   the camera drifting from az +40 toward the front; `--az -40` starts on the model's right). On WSL copy it to the Windows side before opening: playing straight off the WSL
   share can stutter by itself.
 
+## Isometric sprites
+
+For a 2D game with pre-rendered 3D art (Commandos, Age of Empires 2, Rise of Nations): build the model with the
+kit, `blender-craft sprites build.py`, read `preview/clip-*.png` and `preview/game.png`, fix the script, repeat.
+One `sprites.json` profile per game fixes the camera, scale, light, outline and facings, so every asset matches;
+units turn through 8 facings, each action is a clip, buildings and tiles render once on the tile grid, and the
+command checks cropping, the ground point, feet sliding and the team mask, and prints the game speed that
+matches a walk. Read `references/sprites.md` first; `examples/iso_soldier.py`, `iso_house.py` and `iso_grass.py`
+are the worked ones. Judge readability at 1x: silhouette, value contrast between parts, team colour on big areas.
+
 ## Live in the person's Blender (Blender MCP)
 
 Headless is the default: it's repeatable, needs nothing open, and runs in parallel. When the `blender` MCP
@@ -136,5 +149,6 @@ what still looks weak. Licences: Poly Haven assets are CC0; note any you used in
 - `references/modelling.md`: real sizes, form rules, which technique for which shape, game budgets.
 - `references/look-and-light.md`: material values, wear and texture, lighting recipes, cameras, styles.
 - `references/animation.md`: timing, the principles in practice, walk and idle cycles, rigs.
-- `references/export.md`: glTF/GLB, FBX for engines, sprites, three.js, checks.
+- `references/export.md`: glTF/GLB, FBX for engines, three.js, checks.
+- `references/sprites.md`: isometric 2D sprites: profile, scale, facings, clips, shadows, tiles, atlas, loading.
 - `references/bpy-5.md`: Blender 5 API changes and headless gotchas. Read it when a call fails.

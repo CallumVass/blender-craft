@@ -41,7 +41,7 @@
 | Golden hour | `light.sky(elevation=8, sun_energy=3)`, warm, long shadows | moody exteriors |
 | HDRI | `assets.hdri("<id>")` (studio_small_*, forest, sunset ids from `asset search`) | realistic reflections; metals and glass need something to reflect |
 | Night interior | `mat.emit` sources + small point/area lights + `light.world_color` very dark blue | lanterns, candles, screens |
-| Game sprite (isometric) | one sun from screen upper-left, cool sky fill, ortho camera at 30° elevation | 2D game art (Strata's `tools/sprites/render.py` is a full example) |
+| Game sprite (isometric) | one sun from screen upper-left, cool sky fill, ortho camera at 30° elevation | 2D game art: `blender-craft sprites` sets all of it from the game's profile (`references/sprites.md`) |
 
 - Key light 3–4× the fill. A rim light from behind separates the subject from a dark background.
 - Warm key with cool fill (or the other way) reads better than two whites.
@@ -60,8 +60,8 @@
 
 - **Realistic:** true sizes, small bevels, image textures, HDRI or sky, Cycles for the final.
 - **Stylised (hand-painted / chunky):** exaggerated proportions, big bevels, saturated but not pure colours,
-  `vary` with a tint, AgX Punchy, warm key and cool shadow. An ink line (Freestyle, see Strata's
-  `.scratch/look/look.py`) suits game art.
+  `vary` with a tint, AgX Punchy, warm key and cool shadow. An ink line suits game art (`sprites` draws one
+  between parts).
 - **Low-poly flat:** few faces, flat shading (`me.shade_flat()` rather than `finish`), one colour per face
   group, no textures, strong sun.
 - **Toon:** `mat.toon()` (EEVEE only), smooth shapes, Freestyle outline.

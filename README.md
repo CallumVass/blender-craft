@@ -29,6 +29,7 @@ blender-craft look examples/lantern.py --anim all --onion --trails --curves
 blender-craft reel examples/hopper.py --to out/hopper.mp4
 blender-craft inspect out/lantern.blend
 blender-craft export examples/lantern.py --to out/lantern.glb
+blender-craft sprites examples/iso_soldier.py                 # isometric 2D sprite sheets, checked and previewed
 blender-craft asset search brick --type textures && blender-craft asset get <id>
 blender-craft live examples/lantern.py      # code for the Blender MCP to run it in the open Blender
 ```
@@ -38,6 +39,7 @@ blender-craft live examples/lantern.py      # code for the Blender MCP to run it
 | `run` | Runs a script in Blender with `--factory-startup` and the kit on `sys.path`; tracebacks show only the script's frames |
 | `look` | Studio light, auto-framed camera, five views, clay and wire passes, one `sheet.png`; per clip a filmstrip, onion skin, motion trails (`--trails`), curve plots (`--curves`) and optional mp4 |
 | `inspect` | Scale, normals, n-gons, non-manifold edges, UVs, missing textures, unweighted vertices; per clip pops, Euler flips, loop seams, sliding feet, snaps (jerk) and scale snaps; exits 1 on errors |
+| `sprites` | Pre-rendered isometric 2D game sprites from a build script: one profile per game fixes the 2:1 camera, scale, light, ink and facings; units turn through 8 (or 16, 4, 1, `--mirror`) facings, each action is a clip; colour sheet, team mask, shadows, a TexturePacker JSON atlas (PixiJS, Phaser), tiles (`--tile`); checks for cropping, ground point, sliding feet, team mask; preview sheets, a game-scale view and gifs; exits 1 on errors |
 | `reel` | A film for a person to watch: studio sweep, a slow camera drift on the same side as look's hero, motion blur, the clip looped |
 | `export` | glTF/GLB, FBX or OBJ with sane options, then re-imports the file and compares |
 | `asset` | Poly Haven (CC0) textures, HDRIs and models into `~/.cache/blender-craft` |
@@ -48,7 +50,7 @@ blender-craft live examples/lantern.py      # code for the Blender MCP to run it
 | Path | What it is |
 | --- | --- |
 | `bin/blender-craft` | The CLI (Python, stdlib only) |
-| `blender/` | What runs inside Blender: `bootstrap.py`, `look.py`, `inspect.py`, `export.py`, `reel.py`, `anim_util.py`; and `polyhaven.py` (runs outside) |
-| `kit/craft/` | The helpers scripts import: `scene`, `mesh`, `mat`, `light`, `anim`, `rig`, `assets`, `render`, `load` |
-| `examples/` | Worked scripts: `lantern.py` (lathe, sweep, worn metal, glass, glow, a loop), `walker.py` (biped rig, rigid parts, IK feet on a steady treadmill, walk and idle clips), `hopper.py` (a gravity arc, squash and stretch, a simulated springy antenna) |
-| `skill/` | `SKILL.md` and `references/` (modelling, look and light, animation, export, Blender 5 API notes) |
+| `blender/` | What runs inside Blender: `bootstrap.py`, `look.py`, `inspect.py`, `export.py`, `reel.py`, `sprites.py`, `anim_util.py`, `imgtext.py`; and `polyhaven.py` (runs outside) |
+| `kit/craft/` | The helpers scripts import: `scene`, `mesh`, `mat`, `light`, `anim`, `rig`, `assets`, `render`, `iso`, `load` |
+| `examples/` | Worked scripts: `lantern.py` (lathe, sweep, worn metal, glass, glow, a loop), `walker.py` (biped rig, rigid parts, IK feet on a steady treadmill, walk and idle clips), `hopper.py` (a gravity arc, squash and stretch, a simulated springy antenna), `iso_soldier.py` (a game-proportioned rifleman: rifle bone, IK hands, treadmill walk, shoot, team colour), `iso_house.py` (a 2x2-tile building with a footprint), `iso_grass.py` (a seamless ground tile), `sprites.json` (a profile) |
+| `skill/` | `SKILL.md` and `references/` (modelling, look and light, animation, export, isometric sprites, Blender 5 API notes) |
