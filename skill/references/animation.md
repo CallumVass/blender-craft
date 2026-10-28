@@ -101,6 +101,19 @@ last frames of the filmstrip should be one step apart, not the same pose twice.
   the frontal plane (an arm out to the side), X swings it front to back. Mirrored limbs negate, and a bone that
   points down has its X, Z flipped from one that points up. Don't guess: `rig.axes(arm, "arm.R")` returns which
   world direction each local axis points at rest, and prints where positive X and Z swing the tip.
+- **Keep limbs in a hierarchy.** Parent each bone to the one above (torso, upper arm, forearm, hand) and let
+  `rig.ik` / `rig.legs` bend them. A flat rig (every bone a child of one `base`, poses solved in Python and baked)
+  leaves each shoulder and hip to be recomputed from the torso's lean, and a miss detaches the limb. If you must
+  hand-roll a two-bone solve: put the shoulder and hip in the torso's frame, define each pole in the parent
+  bone's frame (never zero, and normalise after blending rather than lerping between opposite poles), clamp the
+  target to the reach so a hand stays on what it holds, and run `inspect`.
+- `inspect` checks rigs frame by frame. **Parts separate**: meshes that touch on the clip's first frame and later
+  sit more than 3% of the model's size apart (it names the pair and frame; skinned, hidden and ground-like parts
+  are skipped). A part meant to come apart (a thrown prop, a lid that lifts off, a muzzle flash) takes
+  `obj["loose"] = True`; one that leaves only some neighbours (a rifle raised from the belt) takes their names or
+  patterns, `obj["loose"] = "Belt Pouch*"`. **Joints flip**: a bone whose head sits on another's tail (parented
+  or not, IK or baked) whose bend reverses between frames, or bends against its usual way (an elbow past
+  straight); it names the bone and frame.
 - IK for planted feet and hands: `rig.ik(arm, "shin.L", target, chain=2)`; `target` and `pole` are objects or bone
   names of the rig (`rig.ik(arm, "forearm.L", "grip.L", pole="elbow.L")`). The elbow or knee points exactly at
   the pole (the pole angle is worked out from the rig, whatever the bones' roll), so the pole decides the pose:

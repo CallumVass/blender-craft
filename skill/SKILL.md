@@ -22,7 +22,7 @@ the source of truth: re-run it rather than editing a saved `.blend` by hand, so 
 blender-craft doctor                          # Blender, GPU, ffmpeg
 blender-craft run build.py [--save out.blend] [-- args]
 blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref] [--az DEG]
-blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet
+blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet, parts that separate
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
 blender-craft export build.py|file.blend --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip NAME]]
 blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile [--variants N]]
@@ -93,7 +93,7 @@ Three to six rounds is normal. Stop when the sheet holds up at full size, not wh
 
 EEVEE is the default (seconds per sheet once shaders compile; the first render of a run compiles them,
 about 15 s). Use `--engine cycles` for a final render, glass, caustics or bounce light that EEVEE gets wrong.
-`inspect` catches what the eye misses: unapplied scale, flipped normals, n-gons, missing UVs, unweighted
+`inspect` catches what the eye misses: limbs that detach or flip in a clip, unapplied scale, flipped normals, n-gons, missing UVs, unweighted
 vertices, missing textures. Run it on the source (the script or `.blend`) before calling anything done, not
 on an export: glTF splits vertices, so an imported `.glb` always shows open edges and duplicates. To check an
 export, `look` it (it renders to `.look/<name>-glb/`) and compare with the source's sheet.
@@ -114,14 +114,20 @@ motion. Read `references/animation.md` before animating anything.
   hanging things (run it last); `anim.shift()` to delay a part 2-4 frames for overlap.
 - Figures of any height and build: `rig.biped(height=1.2, build="child")` (also `"dwarf"`, `"heroic"`, a dict of ratios), and size every body
   part from `rig.measure(arm)` rather than metres, so one script serves them all (`examples/iso_soldier.py`).
-- Rigid parts use `rig.attach()`; deforming bodies `rig.skin()` (unweighted vertices must be 0). Planted feet
-  need IK on the legs and foot targets, not FK rotations, or they slide: `rig.legs()` sets them up and keys a
+- Rigid parts use `rig.attach()`; deforming bodies `rig.skin()` (unweighted vertices must be 0). Prefer
+  `rig.ik` / `rig.legs`, or chains parented in a real hierarchy (torso -> upper arm -> forearm), to a flat one (every
+  bone under one base) with hand-rolled IK: there every shoulder and hip must be worked out from the torso's lean,
+  and one miss detaches a limb. If you hand-roll IK, define the poles in the parent's frame, never as zero, and
+  normalise them when blending. Planted feet need IK on the legs and foot targets, not FK rotations, or they slide: `rig.legs()` sets them up and keys a
   walk in place, and `anim.bake_clips()` bakes every clip's constraints to plain keys (`anim.bake()` for one).
 - **Look at motion three ways:** `look --anim all --onion` (poses and spacing; pick the frames that matter
   with `--frames`), `--trails` (a dot per frame on the moving parts: arcs, and spacing that bunches at
   extremes and spreads in the middle), `--curves` (every channel over time: easing, overshoot, holds,
-  spikes, loop seams). Then `inspect`, which flags pops, Euler flips, loop seams and sliding feet. A spike
-  or corner in a curve is what a viewer sees as choppy: fix it before showing anyone.
+  spikes, loop seams). Then `inspect`, which flags pops, Euler flips, loop seams, sliding feet, **parts that
+  separate** (touching on the clip's first frame, later apart by over 3% of the model's size: a shoulder not
+  following the torso, a hand off its rifle) and **joints that flip** (an elbow or knee whose bend reverses between
+  frames or goes past straight). A part meant to come apart gets `obj["loose"] = True`, or names to leave
+  (`"Belt Pouch*"`). A spike or corner in a curve is what a viewer sees as choppy: fix it before showing anyone.
 - **Show the person a film:** `blender-craft reel build.py --to out.mp4` (motion blur on, the clip looped,
   the camera drifting from az +40 toward the front; `--az -40` starts on the model's right). On WSL copy it to the Windows side before opening: playing straight off the WSL
   share can stutter by itself.

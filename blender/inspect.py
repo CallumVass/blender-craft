@@ -12,6 +12,9 @@ Animation checks (actions[i]["checks"]) pose the scene at every frame of each ac
 origins, a tip on each animated object and every bone tail: pops (a one-frame jump), euler flips (a rotation
 the long way round), loop seams (last frame to first of a cyclic clip), foot sliding (a planted foot that
 moves; a steady speed in one direction is reported as a walk in place) and keys outside the frame range.
+Rig checks (rigcheck.py) pose the scene the same way: mesh parts that touch at rest or on the first frame and later
+come apart (set the custom property `loose` on a part that is meant to), and bone chains whose middle joint flips
+or bends the wrong way.
 Mesh checks are vectorised with numpy so a 500k-face mesh takes about a second.
 """
 
@@ -26,6 +29,7 @@ import numpy as np
 
 import anim_util
 import craft
+import rigcheck
 import craft.load
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -607,6 +611,12 @@ def anim_checks(act, targets, fps, model):
     scale = check_scale(act, frames, model)
     if scale:
         checks["scale_snaps"] = scale
+    apart = rigcheck.check_parts(act, targets, lo, hi)
+    if apart:
+        checks["separated_parts"] = apart
+    bent = rigcheck.check_joints(act, targets, list(range(lo, hi + 1)))
+    if bent:
+        checks["joint_flips"] = bent
     tracks = anim_util.candidate_tracks(act, targets)
     checks["tracked"] = len(tracks)
     if tracks and len(frames) >= 3:
@@ -653,6 +663,25 @@ def report_checks(name, c):
         else:
             warns.append(pre + f"euler flip: {f['channel']} changes {abs(f['to_deg'] - f['from_deg']):g} deg in one "
                          f"frame (f{f['frames'][0]} {f['from_deg']:g} -> f{f['frames'][1]} {f['to_deg']:g})")
+    for p in c.get("separated_parts", [])[:4]:
+        warns.append(pre + f"parts separate: {p['a']} and {p['b']} touch at the start, then are {p['gap_cm']:g} cm "
+                     f"apart at f{p['frames'][1]} (apart from f{p['frames'][0]}, {p['percent_of_model']}% of the "
+                     "model's size): a part not following its neighbour, or IK out of reach; set obj[\"loose\"] = True "
+                     "if it is meant to come apart")
+    if len(c.get("separated_parts", [])) > 4:
+        warns.append(pre + f"{len(c['separated_parts']) - 4} more separated pairs")
+    for j in c.get("joint_flips", [])[:4]:
+        if j["kind"] == "flip":
+            fr = j["frames"]
+            warns.append(pre + f"joint flip: {j['bone']} (on {j['parent']}) bends the other way at "
+                         + ", ".join(f"f{f}" for f in fr[:SHOW]) + (f" +{len(fr) - SHOW} more" if len(fr) > SHOW else "")
+                         + f" (bent up to {j['bend_deg']} deg): its pole or target flips side, or is zero or blended through zero")
+        else:
+            a, b = j["frames"]
+            warns.append(pre + f"joint bends backward: {j['bone']} (on {j['parent']}) bends against its usual way, "
+                         f"f{a}-f{b}, up to {j['bend_deg']} deg (past straight)")
+    if len(c.get("joint_flips", [])) > 4:
+        warns.append(pre + f"{len(c['joint_flips']) - 4} more joint flips")
     for sn in c.get("snaps", [])[:4]:
         warns.append(pre + f"snap at f{sn['frames'][0]}-f{sn['frames'][1]}: "
                      + named([(x["part"], x["cm"]) for x in sn["parts"]], lambda n, v: f"{n} acceleration jumps {v:g} cm")
@@ -868,7 +897,7 @@ def build_text(sc_info, objects, actions, images):
                      + ("  " + " ".join(extra) if extra else ""))
         c = a.get("checks")
         if c:
-            bad = [k for k in ("pops", "snaps", "scale_snaps", "euler_flips", "seam", "foot_slide",
+            bad = [k for k in ("pops", "snaps", "scale_snaps", "euler_flips", "separated_parts", "joint_flips", "seam", "foot_slide",
                                     "keys_outside_range") if c.get(k)]
             lines.append(f"  checks: {c['sampled']} frames, {c['tracked']} points followed: "
                          + ("all clear" if not bad else "see " + ", ".join(bad))
@@ -891,6 +920,9 @@ def main():
     dg = bpy.context.evaluated_depsgraph_get()
     objects = [inspect_object(ob, dg) for ob in sc.objects]
     actions = inspect_actions(model_size(objects))
+    if rigcheck.SPENT["skipped"]:
+        notes.append(f"parts-separate check skipped for {len(rigcheck.SPENT['skipped'])} action(s) "
+                     f"({', '.join(rigcheck.SPENT['skipped'][:SHOW])}...): the scene is heavy, run it on fewer actions")
     images = inspect_images()
     scene_info = inspect_scene(sc, objects, dg)
     if not any(o["type"] in GEOM for o in objects):

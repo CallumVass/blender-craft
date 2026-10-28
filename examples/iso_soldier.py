@@ -189,7 +189,9 @@ SLEEVE = {  # bone: thickness, sections over the lofted length (fractions of it)
 }
 for k, side in enumerate("LR"):
     for j, (base, (t, table, mt, over)) in enumerate(SLEEVE.items()):
-        limb(f"{base}_{side}", f"{base}.{side}", rows(t, t, table), mt, overlap=over * S, hand=0.5, seed=20 + 10 * k + j)
+        sleeve = limb(f"{base}_{side}", f"{base}.{side}", rows(t, t, table), mt, overlap=over * S, hand=0.5, seed=20 + 10 * k + j)
+        if base == "forearm":
+            sleeve["loose"] = "Belt Pouch*"  # a forearm resting on the hip lifts away from it (inspect's parts-separate check)
     a, b = bone_ends(f"upper_arm.{side}")  # the armband: team colour on a big, high, round part
     ta = T.upper_arm
     band = mesh.loft(f"Armband.{side}", a + (b - a) * 0.22, a + (b - a) * 0.6,
@@ -223,7 +225,8 @@ def part(name, t0, t1, size, mt, bevel=0.012, hand=0.0):
     return chunky(obj, "rifle", bevel * S)
 
 
-part("Stock", 0.0, 0.58, (0.08, 0.16), wood, 0.025, hand=0.4)
+stock = part("Stock", 0.0, 0.58, (0.08, 0.16), wood, 0.025, hand=0.4)
+stock["loose"] = "Belt Pouch* Pelvis thigh_*"  # held at the hip, then raised: inspect's parts-separate check skips these pairs
 part("Receiver", 0.40, 0.66, (0.09, 0.10), steel, 0.015)
 part("Handguard", 0.66, 1.08, (0.08, 0.09), wood, 0.02, hand=0.3)
 barrel = mesh.cylinder("Barrel", radius=0.034 * S, depth=0.82 * S, verts=12, base=False, mat=steel)

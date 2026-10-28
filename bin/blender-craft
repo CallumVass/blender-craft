@@ -5,7 +5,7 @@
   blender-craft run <script.py> [--open f.blend] [--save out.blend] [-- args...]
   blender-craft look <file|script.py> [...]    render a contact sheet (views, clay, wire, animation)
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
-                                               (animation: pops, euler flips, loop seams, foot sliding)
+                                               (animation: pops, euler flips, loop seams, foot sliding, parts that separate, joints that flip)
   blender-craft export <file|script.py> --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip name]]
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
   blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--zoom] [--with other.json] [--to dir]
