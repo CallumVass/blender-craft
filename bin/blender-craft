@@ -6,7 +6,8 @@
   blender-craft look <file|script.py> [...]    render a contact sheet (views, clay, wire, animation)
   blender-craft inspect <file> [--json]        technical report: scale, normals, n-gons, UVs, weights, actions
                                                (animation: pops, euler flips, loop seams, foot sliding, parts that separate, joints that flip)
-  blender-craft export <file|script.py> --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip name]]
+  blender-craft export <file|script.py> --to out.glb|.fbx|.obj [--for roblox|web ...]
+  blender-craft sculpt <image> --to out.glb [...]  image -> clean game-ready 3D mesh (Hunyuan3D / fal)
   blender-craft asset search|get ...           CC0 textures, HDRIs and models from Poly Haven
   blender-craft sprites <script.py> [--profile sprites.json] [--clips a,b] [--frames N] [--facings 8] [--zoom] [--with other.json] [--to dir]
                                                isometric 2D sprite sheets (JSON Hash atlas, team mask, shadows), checked and previewed
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -155,6 +157,89 @@ def take_bool(argv, flag):
     return False
 
 
+def tempdir(prefix="tmp-"):
+    """A temporary directory inside CACHE so Windows Blender on WSL can read/write it."""
+    os.makedirs(CACHE, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=CACHE)
+
+
+def glb_extensions(path):
+    """Read extensionsUsed from a .glb header without external deps; empty set if not a valid GLB."""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(12)
+            if len(hdr) < 12:
+                return set()
+            magic, version, _ = struct.unpack("<III", hdr)
+            if magic != 0x46546C67 or version != 2:
+                return set()
+            chunk_hdr = f.read(8)
+            if len(chunk_hdr) < 8:
+                return set()
+            clen, ctype = struct.unpack("<II", chunk_hdr)
+            if ctype != 0x4E4F534A:
+                return set()
+            doc = json.loads(f.read(clen).decode("utf-8"))
+            return set(doc.get("extensionsUsed") or ())
+    except (OSError, ValueError, struct.error):
+        return set()
+
+
+def find_gltf_transform():
+    """Find @gltf-transform/cli binary: $BLENDER_CRAFT_GLTF_TRANSFORM, PATH, cache webtools, or local node_modules."""
+    env = os.environ.get("BLENDER_CRAFT_GLTF_TRANSFORM")
+    if env and os.path.exists(env):
+        return [env]
+    on_path = shutil.which("gltf-transform")
+    if on_path:
+        return [on_path]
+    for cand in (
+        os.path.join(CACHE, "webtools", "node_modules", ".bin", "gltf-transform"),
+        os.path.join(os.getcwd(), "node_modules", ".bin", "gltf-transform"),
+    ):
+        if os.path.exists(cand):
+            return [cand]
+    return None
+
+
+def prepare_source(target, tmp_dir):
+    """Build source_spec(target), decoding KTX2 / meshopt GLBs to PNG/uncompressed GLB in tmp_dir."""
+    src, open_file = source_spec(target)
+    if target.lower().endswith(".glb"):
+        exts = glb_extensions(target)
+        need_ktx = "KHR_texture_basisu" in exts
+        need_meshopt = "EXT_meshopt_compression" in exts
+        if need_ktx or need_meshopt:
+            gt = find_gltf_transform()
+            if not gt:
+                fail(
+                    f"{target} uses {', '.join(sorted(exts & {'KHR_texture_basisu', 'EXT_meshopt_compression'}))} "
+                    "which Blender cannot import directly. Install @gltf-transform/cli "
+                    f"(e.g. npm --prefix {os.path.join(CACHE, 'webtools')} install @gltf-transform/cli) "
+                    "or set BLENDER_CRAFT_GLTF_TRANSFORM."
+                )
+            base = os.path.basename(target)
+            decoded = os.path.join(tmp_dir, "dec-" + base)
+            if need_ktx:
+                r = subprocess.run([*gt, "ktxdecompress", os.path.abspath(target), decoded],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    fail(f"gltf-transform ktxdecompress failed for {target}:\n{r.stderr.strip()}")
+                if "EXT_meshopt_compression" in glb_extensions(decoded):
+                    decoded2 = os.path.join(tmp_dir, "dec2-" + base)
+                    r = subprocess.run([*gt, "copy", decoded, decoded2], capture_output=True, text=True)
+                    if r.returncode != 0:
+                        fail(f"gltf-transform copy failed for {target}:\n{r.stderr.strip()}")
+                    decoded = decoded2
+            else:
+                r = subprocess.run([*gt, "copy", os.path.abspath(target), decoded],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    fail(f"gltf-transform copy failed for {target}:\n{r.stderr.strip()}")
+            src["source"]["path"] = bpath(decoded)
+    return src, open_file
+
+
 def source_spec(target):
     """How a command gets its scene: open a .blend, import a model file, or build it with a script."""
     ext = os.path.splitext(target)[1].lower()
@@ -177,7 +262,18 @@ def cmd_doctor(argv):
     print("windows blender from WSL:", windows_blender())
     print("cache:", CACHE)
     print("ffmpeg:", shutil.which("ffmpeg") or "missing (needed for look --video)")
-    with tempfile.TemporaryDirectory(dir=CACHE if os.path.isdir(CACHE) else None) as tmp:
+    print("toktx:", shutil.which("toktx") or "missing (needed for export --for web --ktx2)")
+    print("ktx:", shutil.which("ktx") or "missing (optional KTX-Software tool)")
+    gt = find_gltf_transform()
+    print("gltf-transform:", gt[0] if gt else "missing (needed for KTX2/meshopt GLB inspect/look and --for web)")
+    sys.path.insert(0, BLENDER_DIR)
+    import sculpt_host
+    sr = sculpt_host.find_runtime(CACHE)
+    if sr:
+        print(f"sculpt: {sr['dir']} (Hunyuan3D-2: {'yes' if sr['has_hy3d'] else 'no'})")
+    else:
+        print("sculpt: not configured (run `blender-craft sculpt --setup` to enable local AI sculpt)")
+    with tempdir() as tmp:
         probe = os.path.join(tmp, "probe.py")
         with open(probe, "w") as f:
             f.write(
@@ -249,15 +345,16 @@ def cmd_look(argv):
     if (spec["trails"] or spec["curves"]) and not spec["anim"]:
         spec["anim"] = "all"
         print("blender-craft: --trails/--curves need animation, so --anim all", file=sys.stderr)
-    src, open_file = source_spec(target)
-    spec.update(src)
-    out = os.path.abspath(out or default_out(target, "look"))
-    os.makedirs(out, exist_ok=True)
-    spec["out"] = bpath(out)
-    if spec["hdri"]:
-        spec["hdri"] = bpath(spec["hdri"]) if os.path.exists(spec["hdri"]) else spec["hdri"]
-    code = job(os.path.join(BLENDER_DIR, "look.py"), spec, open_file=open_file,
-               log_path=os.path.join(out, "blender.log"))
+    with tempdir() as tmp:
+        src, open_file = prepare_source(target, tmp)
+        spec.update(src)
+        out = os.path.abspath(out or default_out(target, "look"))
+        os.makedirs(out, exist_ok=True)
+        spec["out"] = bpath(out)
+        if spec["hdri"]:
+            spec["hdri"] = bpath(spec["hdri"]) if os.path.exists(spec["hdri"]) else spec["hdri"]
+        code = job(os.path.join(BLENDER_DIR, "look.py"), spec, open_file=open_file,
+                   log_path=os.path.join(out, "blender.log"))
     if code == 0 and spec["video"]:
         code = make_videos(out)
     if code == 0:
@@ -295,8 +392,8 @@ def cmd_inspect(argv):
     as_json = take_bool(argv, "--json")
     if len(argv) != 1:
         fail("usage: blender-craft inspect <file.blend|model|script.py> [--json]")
-    src, open_file = source_spec(argv[0])
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempdir() as tmp:
+        src, open_file = prepare_source(argv[0], tmp)
         report = os.path.join(tmp, "inspect.json")
         spec = dict(src, report=bpath(report))
         code = job(os.path.join(BLENDER_DIR, "inspect.py"), spec, open_file=open_file, quiet=True)
@@ -311,9 +408,86 @@ def cmd_inspect(argv):
     return 1 if data.get("errors") else 0
 
 
+def _web_postprocess(to_abs, meta_path, tmp_dir, ktx2=False, meshopt=False, lod=None, gt=None):
+    """Apply KTX2 texture compression, LOD1 simplification, and/or meshopt compression after Blender export."""
+    stem, _ = os.path.splitext(to_abs)
+    extra_meta = {"ktx2": False, "meshopt": False}
+
+    if ktx2:
+        preview_path = stem + ".preview.glb"
+        shutil.copy2(to_abs, preview_path)
+        s1 = os.path.join(tmp_dir, "uastc.glb")
+        s2 = os.path.join(tmp_dir, "etc1s.glb")
+        r1 = subprocess.run([*gt, "uastc", to_abs, s1, "--level", "2", "--slots", "{baseColor,emissive,normal}*", "--jobs", "4"],
+                            capture_output=True, text=True)
+        if r1.returncode != 0:
+            fail(f"gltf-transform uastc failed:\n{r1.stderr.strip()}")
+        r2 = subprocess.run([*gt, "etc1s", s1, s2, "--quality", "128", "--compression", "1", "--slots", "{occlusion,metallicRoughness}*", "--jobs", "4"],
+                            capture_output=True, text=True)
+        if r2.returncode != 0:
+            fail(f"gltf-transform etc1s failed:\n{r2.stderr.strip()}")
+        shutil.move(s2, to_abs)
+        extra_meta["ktx2"] = True
+        extra_meta["preview"] = os.path.basename(preview_path)
+        print(f"  ktx2:     {os.path.basename(to_abs)} ({os.path.getsize(to_abs) / 1024:.1f} KB), preview={os.path.basename(preview_path)}")
+
+    targets = [to_abs]
+    lod_path = None
+    if lod is not None:
+        lod_path = stem + "_lod1.glb"
+        weld_path = os.path.join(tmp_dir, "weld.glb")
+        r1 = subprocess.run([*gt, "weld", to_abs, weld_path], capture_output=True, text=True)
+        if r1.returncode != 0:
+            fail(f"gltf-transform weld failed:\n{r1.stderr.strip()}")
+        r2 = subprocess.run([*gt, "simplify", weld_path, lod_path, "--ratio", str(lod), "--error", "0.01"],
+                            capture_output=True, text=True)
+        if r2.returncode != 0:
+            fail(f"gltf-transform simplify failed:\n{r2.stderr.strip()}")
+        targets.append(lod_path)
+        extra_meta["lod1"] = {"file": os.path.basename(lod_path), "ratio": lod, "bytes": os.path.getsize(lod_path)}
+        print(f"  lod1:     {os.path.basename(lod_path)} ({os.path.getsize(lod_path) / 1024:.1f} KB, ratio={lod})")
+
+    if meshopt:
+        for tpath in targets:
+            reord = os.path.join(tmp_dir, "reord-" + os.path.basename(tpath))
+            mopt = os.path.join(tmp_dir, "mopt-" + os.path.basename(tpath))
+            r1 = subprocess.run([*gt, "reorder", tpath, reord, "--target", "size"], capture_output=True, text=True)
+            if r1.returncode != 0:
+                fail(f"gltf-transform reorder failed for {tpath}:\n{r1.stderr.strip()}")
+            r2 = subprocess.run([*gt, "meshopt", reord, mopt], capture_output=True, text=True)
+            if r2.returncode != 0:
+                fail(f"gltf-transform meshopt failed for {tpath}:\n{r2.stderr.strip()}")
+            before = os.path.getsize(tpath)
+            after = os.path.getsize(mopt)
+            if after < before:
+                shutil.move(mopt, tpath)
+                print(f"  meshopt:  {os.path.basename(tpath)} {before / 1024:.1f} KB -> {after / 1024:.1f} KB")
+            else:
+                print(f"  meshopt:  {os.path.basename(tpath)} kept original ({before} B <= {after} B)")
+        extra_meta["meshopt"] = True
+        if lod_path and os.path.exists(lod_path):
+            extra_meta["lod1"]["bytes"] = os.path.getsize(lod_path)
+
+    if os.path.exists(meta_path):
+        with open(meta_path) as f:
+            meta = json.load(f)
+        meta.update(extra_meta)
+        meta["bytes"] = os.path.getsize(to_abs)
+        with open(meta_path, "w") as f:
+            json.dump(meta, f, indent=1)
+        print(f"  wrote:    {os.path.basename(meta_path)}")
+
+
 def cmd_export(argv):
     to = take(argv, "--to")
     target = take(argv, "--for")
+    bake_ao = take_bool(argv, "--bake-ao")
+    ao_size = take(argv, "--ao-size", 512, int)
+    ao_samples = take(argv, "--ao-samples", 64, int)
+    ao_dist = take(argv, "--ao-dist", None, float)
+    ktx2 = take_bool(argv, "--ktx2")
+    meshopt = take_bool(argv, "--meshopt")
+    lod = take(argv, "--lod", None, float)
     spec = {
         "to": None,
         "target": target,
@@ -323,19 +497,53 @@ def cmd_export(argv):
         "selected": take(argv, "--collection"),
         "keep_modifiers": take_bool(argv, "--keep-modifiers"),
         "draco": take_bool(argv, "--draco"),
+        "bake_ao": bake_ao,
+        "ao_size": ao_size,
+        "ao_samples": ao_samples,
+        "ao_dist": ao_dist,
     }
     if len(argv) != 1 or not to:
         fail(HELP["export"])
-    if target not in (None, "roblox"):
-        fail(f"--for {target}: the only preset is roblox")
-    if target is None and (spec["studs"] or spec["clip"]):
+    if target not in (None, "roblox", "web"):
+        fail(f"--for {target}: use roblox or web")
+    if target != "roblox" and (spec["studs"] or spec["clip"]):
         fail("--studs and --clip go with --for roblox")
-    src, open_file = source_spec(argv[0])
-    spec.update(src)
-    os.makedirs(os.path.dirname(os.path.abspath(to)), exist_ok=True)
-    spec["to"] = bpath(to)
-    spec["ext"] = os.path.splitext(to)[1].lower()
-    return job(os.path.join(BLENDER_DIR, "export.py"), spec, open_file=open_file)
+    if target != "web" and (bake_ao or ktx2 or meshopt or lod is not None or ao_dist is not None):
+        fail("--bake-ao, --ao-*, --ktx2, --meshopt, and --lod go with --for web")
+    if lod is not None and not (0.0 < lod < 1.0):
+        fail("--lod must be between 0 and 1 (e.g. 0.15)")
+
+    to_abs = os.path.abspath(to)
+    ext = os.path.splitext(to_abs)[1].lower()
+    if target == "web" and ext != ".glb":
+        fail("--for web requires a .glb output path")
+
+    gt = None
+    if ktx2 or meshopt or lod is not None:
+        gt = find_gltf_transform()
+        if not gt:
+            fail("--ktx2/--meshopt/--lod require @gltf-transform/cli on PATH or BLENDER_CRAFT_GLTF_TRANSFORM")
+        if ktx2 and not shutil.which("toktx"):
+            fail("--ktx2 requires `toktx` (KTX-Software) on PATH")
+
+    os.makedirs(os.path.dirname(to_abs), exist_ok=True)
+    spec["to"] = bpath(to_abs)
+    spec["ext"] = ext
+    meta_path = os.path.splitext(to_abs)[0] + ".meta.json"
+    if target == "web":
+        spec["meta_out"] = bpath(meta_path)
+
+    with tempdir(prefix="export-") as tmp:
+        src, open_file = prepare_source(argv[0], tmp)
+        spec.update(src)
+        if target == "web":
+            spec["ao_dir"] = bpath(tmp)
+        code = job(os.path.join(BLENDER_DIR, "export.py"), spec, open_file=open_file)
+        if code != 0:
+            return code
+        if target == "web":
+            _web_postprocess(to_abs, meta_path, tmp, ktx2=ktx2, meshopt=meshopt, lod=lod, gt=gt)
+    return 0
 
 
 def cmd_asset(argv):
@@ -424,8 +632,8 @@ def cmd_sprites(argv):
     name = name or os.path.splitext(os.path.basename(target))[0]
     out = os.path.abspath(to or os.path.join(os.path.dirname(os.path.abspath(target)), "sprites", name))
     os.makedirs(out, exist_ok=True)
-    src, open_file = source_spec(target)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempdir() as tmp:
+        src, open_file = prepare_source(target, tmp)
         report = os.path.join(tmp, "sprites.json")
         spec.update(src, name=name, out=bpath(out), out_label=out, report=bpath(report), profile=prof.to_dict(),
                     profile_source=source)
@@ -486,6 +694,201 @@ def cmd_reel(argv):
     return 0
 
 
+def cmd_sculpt(argv):
+    sys.path.insert(0, BLENDER_DIR)
+    import sculpt_host
+
+    if take_bool(argv, "--setup"):
+        from_dir = take(argv, "--from")
+        if argv:
+            fail("usage: blender-craft sculpt --setup [--from <dir>]")
+        try:
+            return sculpt_host.setup_runtime(CACHE, from_dir=from_dir)
+        except RuntimeError as e:
+            fail(str(e))
+
+    to = take(argv, "--to")
+    save = take(argv, "--save")
+    raw_mesh = take(argv, "--mesh")
+    ref_image = take(argv, "--ref")
+    backend = take(argv, "--backend", "local")
+    fal_model = take(argv, "--model", "fal-ai/hunyuan3d/v2")
+    seeds = take(argv, "--seeds")
+    steps = take(argv, "--steps", 50, int)
+    octree = take(argv, "--octree", 384, int)
+    rembg_model = take(argv, "--rembg-model", "isnet-general-use")
+    no_strip_bg = take_bool(argv, "--no-strip-bg")
+    min_iou = take(argv, "--min-iou", 0.72, float)
+    strict_iou = take_bool(argv, "--strict-iou")
+
+    height = take(argv, "--height", None, float)
+    width = take(argv, "--width", None, float)
+    depth = take(argv, "--depth", None, float)
+    max_dim = take(argv, "--max-dim", None, float)
+    tris = take(argv, "--tris", 12000, int)
+    remesh_on = take_bool(argv, "--remesh")
+    remesh_off = take_bool(argv, "--no-remesh")
+    voxel_size = take(argv, "--voxel-size", None, float)
+    level_base = take_bool(argv, "--level-base")
+    yaw = take(argv, "--yaw", 0.0, float)
+    keep_parts = take_bool(argv, "--keep-parts")
+    color = take(argv, "--color", "#b8b8b8")
+    roughness = take(argv, "--roughness", 0.55, float)
+    name = take(argv, "--name")
+    post = take(argv, "--post")
+    work_dir_arg = take(argv, "--work")
+    no_look = take_bool(argv, "--no-look")
+    no_inspect = take_bool(argv, "--no-inspect")
+
+    if remesh_on and remesh_off:
+        fail("pass either --remesh or --no-remesh, not both")
+    remesh = True if remesh_on else False if remesh_off else None
+
+    dims = [(k, v) for k, v in (("height", height), ("width", width), ("depth", depth), ("max", max_dim)) if v is not None]
+    if len(dims) > 1:
+        fail("pass at most one of --height, --width, --depth, --max-dim")
+    size_axis, size_value = dims[0] if dims else ("max", 1.0)
+
+    if not to and not save:
+        fail("sculpt needs --to <out.glb|.fbx|.obj> or --save <out.blend>")
+    if raw_mesh:
+        if argv:
+            fail(HELP["sculpt"])
+        if not os.path.exists(raw_mesh):
+            fail(f"{raw_mesh} does not exist")
+        if ref_image and not os.path.exists(ref_image):
+            fail(f"{ref_image} does not exist")
+    else:
+        if len(argv) != 1:
+            fail(HELP["sculpt"])
+        ref_image = argv[0]
+        if not os.path.exists(ref_image):
+            fail(f"{ref_image} does not exist")
+
+    if post and not os.path.exists(post):
+        fail(f"--post {post} does not exist")
+
+    if seeds is None:
+        seeds = "1234,7,99" if backend == "local" else "1234"
+
+    runtime = sculpt_host.find_runtime(CACHE)
+    need_worker = bool(ref_image) or (not raw_mesh and backend == "local")
+    if need_worker and not runtime:
+        fail("sculpt runtime not found; run `blender-craft sculpt --setup`")
+    if not raw_mesh and backend == "local" and not runtime["has_hy3d"]:
+        fail(f"Hunyuan3D-2 not found in {runtime['dir']}; run `blender-craft sculpt --setup`")
+    if not raw_mesh and backend not in ("local", "fal"):
+        fail(f"unknown --backend {backend}; use local or fal")
+
+    target_out = os.path.abspath(to or save)
+    name = name or os.path.splitext(os.path.basename(target_out))[0]
+
+    def _run_with_work(work_dir):
+        mask_png = None
+        input_rgba = None
+        if ref_image:
+            mask_args = ["mask", os.path.abspath(ref_image), work_dir, "--model", rembg_model]
+            if no_strip_bg:
+                mask_args.append("--no-strip-bg")
+            try:
+                out = sculpt_host.run_worker(runtime, mask_args, capture=True)
+            except RuntimeError as e:
+                fail(str(e))
+            info = json.loads(out.strip().splitlines()[-1])
+            mask_png = info["mask"]
+            input_rgba = info["input_rgba"]
+
+        if raw_mesh:
+            candidates = [os.path.abspath(raw_mesh)]
+        elif backend == "local":
+            raw_dir = os.path.join(work_dir, "raw")
+            gen_args = ["gen-local", input_rgba, raw_dir, "--seeds", seeds, "--steps", str(steps), "--octree", str(octree)]
+            if keep_parts:
+                gen_args.append("--keep-parts")
+            try:
+                sculpt_host.run_worker(runtime, gen_args, capture=False)
+            except RuntimeError as e:
+                fail(str(e))
+            with open(os.path.join(raw_dir, "generated.json")) as f:
+                candidates = [r["path"] for r in json.load(f)["results"]]
+        else:
+            raw_dir = os.path.join(work_dir, "raw")
+            os.makedirs(raw_dir, exist_ok=True)
+            candidates = []
+            for s in (x.strip() for x in seeds.split(",") if x.strip()):
+                out_glb = os.path.join(raw_dir, f"seed_{s}.glb")
+                try:
+                    sculpt_host.generate_fal(input_rgba, out_glb, model=fal_model, seed=int(s), textured=(remesh is not True))
+                except RuntimeError as e:
+                    fail(str(e))
+                candidates.append(out_glb)
+
+        if not candidates:
+            fail("sculpt produced no candidate meshes")
+
+        chosen = candidates[0]
+        if mask_png:
+            scores_json = os.path.join(work_dir, "scores.json")
+            try:
+                raw_scores = sculpt_host.run_worker(runtime, ["score", mask_png, *candidates, "--out", scores_json], capture=True)
+            except RuntimeError as e:
+                fail(str(e))
+            scored = json.loads(raw_scores)
+            for r in scored["scores"]:
+                print(f"sculpt: candidate {os.path.basename(r['path'])} -> iou={r['iou']:.3f} "
+                      f"(az={r['azimuth']:.0f}, el={r['elevation']:.0f}, faces={r['faces']}, parts={r['components']})",
+                      flush=True)
+            best = scored["best"]
+            chosen = best["path"]
+            if best["iou"] < min_iou:
+                msg = f"best silhouette IoU {best['iou']:.3f} is below --min-iou {min_iou:.2f}"
+                if strict_iou:
+                    fail(msg)
+                print(f"sculpt: warning: {msg}", file=sys.stderr, flush=True)
+
+        clean_spec = {
+            "mesh": bpath(chosen),
+            "name": name,
+            "size_axis": size_axis,
+            "size_value": size_value,
+            "tris": tris,
+            "remesh": remesh,
+            "voxel_size": voxel_size,
+            "level_base": level_base,
+            "yaw": yaw,
+            "keep_parts": keep_parts,
+            "color": color,
+            "roughness": roughness,
+        }
+        if to:
+            clean_spec["to"] = bpath(to)
+        if save:
+            clean_spec["save"] = bpath(save)
+        if post:
+            clean_spec["post"] = bpath(post)
+        code = job(os.path.join(BLENDER_DIR, "sculpt_clean.py"), clean_spec)
+        if code != 0:
+            return code
+
+        if not no_look:
+            look_target = os.path.abspath(to or save)
+            lcode = cmd_look([look_target])
+            if lcode != 0:
+                return lcode
+        if not no_inspect:
+            insp_target = os.path.abspath(save or to)
+            icode = cmd_inspect([insp_target])
+            if icode != 0:
+                return icode
+        return 0
+
+    if work_dir_arg:
+        os.makedirs(work_dir_arg, exist_ok=True)
+        return _run_with_work(os.path.abspath(work_dir_arg))
+    with tempdir(prefix="sculpt-") as tmp:
+        return _run_with_work(tmp)
+
+
 def cmd_live(argv):
     """Print Python for the Blender MCP's execute_blender_code: it runs the script in the person's open
     Blender with the kit on sys.path, so they watch the same build the headless runs make."""
@@ -512,6 +915,7 @@ COMMANDS = {
     "look": cmd_look,
     "inspect": cmd_inspect,
     "export": cmd_export,
+    "sculpt": cmd_sculpt,
     "asset": cmd_asset,
     "live": cmd_live,
     "reel": cmd_reel,
@@ -520,6 +924,28 @@ COMMANDS = {
 
 
 HELP = {
+    "sculpt": """blender-craft sculpt <image.png|jpg> --to <out.glb|.fbx|.obj> [options]
+  blender-craft sculpt --mesh <raw.glb|.ply|.obj> [--ref <image>] --to <out.glb> [options]
+  blender-craft sculpt --setup [--from <dir>]
+  Turns a reference image (or raw AI mesh) into a normalized, game-ready 3D asset (metres, Z-up,
+  front -Y, bottom on z=0), ranked by silhouette IoU against the reference cutout, then verified with
+  `look` and `inspect`.
+  --backend local|fal     local = Hunyuan3D-2mini shape-only (default); fal = fal.ai queue API (FAL_KEY)
+  --model <id>            fal model id (default fal-ai/hunyuan3d/v2)
+  --seeds 1234,7,99       seeds to generate and rank by silhouette IoU (default 1234,7,99 local; 1234 fal)
+  --steps 50 --octree 384 local Hunyuan3D-2mini inference settings
+  --min-iou 0.72          warn if best silhouette IoU is below threshold (--strict-iou exits 1)
+  --height M | --width M | --depth M | --max-dim M   target size in metres (default --max-dim 1.0)
+  --tris 12000            triangle budget
+  --remesh | --no-remesh  force voxel-remesh (untextured) or UV-preserving decimate (textured; auto by default)
+  --level-base            fit and level a flat underside onto z=0 (for flat-bottomed props/statues)
+  --yaw DEG               turn around Z before final normalization
+  --keep-parts            keep disconnected sub-meshes >= 1% faces instead of single largest shell
+  --color #b8b8b8 --roughness 0.55   default material for untextured remeshed sculpts
+  --post hook.py          Blender script run after cleanup (add sockets, materials, or hard-surface parts)
+  --save out.blend        also save the cleaned .blend
+  --work dir              keep cutout mask, raw candidates and IoU scores in `dir`
+  --no-look --no-inspect  skip automatic visual sheet and technical inspect""",
     "sprites": """blender-craft sprites <script.py|file.blend> [options]
   Renders the script's model as isometric 2D game sprites: engine-ready sheets, a JSON atlas, and previews
   to look at. One profile per game (sprites.json) fixes the camera, scale, light, outline and facings, so
@@ -616,8 +1042,14 @@ HELP = {
   Inspect the source (script or .blend), not an export: glTF splits vertices at seams and sharp edges,
   so an imported .glb always shows open edges and duplicates that aren't real problems.""",
     "export": """blender-craft export <file.blend|script.py> --to out.glb|.gltf|.fbx|.obj
-  [--no-anim] [--collection name] [--keep-modifiers] [--draco] [--for roblox [--studs] [--clip name]]
+  [--no-anim] [--collection name] [--keep-modifiers] [--draco]
+  [--for roblox [--studs] [--clip name]]
+  [--for web [--bake-ao] [--ao-size 512] [--ao-samples 64] [--ao-dist M] [--ktx2] [--meshopt] [--lod 0.15]]
   Objects hidden from render (boolean cutters, helpers) are left out. Re-imports and compares.
+  --for web      (with --to x.glb) Web/three.js preset: optional Cycles AO bake onto UV1 (--bake-ao),
+                 KTX2 texture compression (--ktx2, keeps x.preview.glb with PNGs for `look`), simplified
+                 LOD1 mesh (--lod ratio -> x_lod1.glb), Meshopt geometry compression (--meshopt), and
+                 x.meta.json (size_m, bounds_m, on_ground, sockets, meshes, tris).
   --for roblox   (with --to x.fbx) Roblox's FBX settings: Y up, the front (-Y) on Roblox -Z, scene units None,
                  FBX Units Scale, transforms applied, smooth normals with hard edges, no leaf bones. The script
                  models in metres and the preset converts at 1 stud = 0.28 m; --studs says it models in studs

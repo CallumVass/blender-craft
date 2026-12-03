@@ -8,7 +8,7 @@ went missing. For Roblox add `--for roblox` (below).
 
 | Target | Format | Notes |
 | --- | --- | --- |
-| three.js, Babylon, the web, Godot | `.glb` | one file, textures inside; `--draco` shrinks meshes (the loader needs the Draco decoder) |
+| three.js, Babylon, the web, Godot | `.glb` with `--for web` | `--bake-ao` (UV1 Cycles AO), `--ktx2` (Basis + PNG preview), `--lod 0.15`, `--meshopt`, `x.meta.json` |
 | Unity, Unreal | `.fbx` | scale and axes are handled by the exporter; each clip is a take |
 | Roblox | `.fbx` with `--for roblox` | studs, Y up, front on -Z, one flat colour per part, `x.parts.json`; see Roblox below |
 | 3D printing, CAD, other tools | `.obj` or `.stl` | static only, no materials worth keeping |
@@ -36,6 +36,23 @@ went missing. For Roblox add `--for roblox` (below).
 - Triangle count fits the budget (`references/modelling.md`).
 - `look out.glb` renders the exported file itself: compare with the source sheet.
 - Names: meshes, materials and clips named for what they are (`Barrel`, `Iron`, `walk`), not `Cube.003`.
+
+## Web (`--for web`)
+
+`blender-craft export build.py --to out/prop.glb --for web [--bake-ao] [--ktx2] [--meshopt] [--lod 0.15]`
+exports a glTF binary (Y-up, metres, front on `+Z` from Blender `-Y`), re-imports it to verify mesh/material/action
+integrity, and writes `out/prop.meta.json` with dimensions (`size_m`, `bounds_m`), `on_ground`, per-mesh triangle and
+UV stats, `actions`, and every `EMPTY` object's glTF world position under `sockets`.
+
+- **`--bake-ao`** (with `--ao-size 512`, `--ao-samples 64`, `--ao-dist M`): smart-unwraps `UV1`, bakes Cycles ambient
+  occlusion against a ground floor plane, and wires it as `occlusionTexture` (`texCoord: 1`) via `glTF Material Output`.
+- **`--ktx2`**: keeps a PNG-textured `prop.preview.glb` (for `blender-craft look`) and compresses `prop.glb` textures
+  via `@gltf-transform/cli` + `toktx` (UASTC for baseColor/emissive/normal, ETC1S for occlusion/metallicRoughness).
+- **`--lod <ratio>`**: welds vertices and writes `prop_lod1.glb` via `gltf-transform simplify`.
+- **`--meshopt`**: reorders and applies `EXT_meshopt_compression` to the exported GLB (and `_lod1.glb`), keeping the
+  smaller file. Three.js loaders should register `MeshoptDecoder` and `KTX2Loader` when these flags are used.
+- `blender-craft look` and `blender-craft inspect` automatically decode KTX2 / Meshopt `.glb` files in a temp copy
+  when `@gltf-transform/cli` is available.
 
 ## Roblox
 

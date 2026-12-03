@@ -21,6 +21,7 @@ import anim_util
 import craft
 import craft.load
 import roblox
+import web
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 spec = craft.spec
@@ -232,6 +233,19 @@ def main():
         if not any(o.type == "MESH" for o in objs):
             die("nothing to export: no visible mesh objects")
         return roblox.run(spec, objs, die, size_text)
+    if spec.get("target") == "web":
+        if not any(o.type == "MESH" for o in objs):
+            die("nothing to export: no visible mesh objects")
+        return web.run(
+            spec, objs, die, size_text,
+            {
+                "summary": summary,
+                "select": select,
+                "export_gltf": export_gltf,
+                "reimport": reimport,
+                "fmt": fmt,
+            },
+        )
     if not any(o.type in ("MESH", "CURVE", "SURFACE", "META", "FONT") for o in objs):
         die("nothing to export: no visible mesh, curve or text objects"
             + (f" in collection {spec['selected']!r}" if spec.get("selected") else ""))

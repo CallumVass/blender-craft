@@ -24,7 +24,8 @@ blender-craft run build.py [--save out.blend] [-- args]
 blender-craft look build.py|file.blend|model.glb [--anim all] [--onion] [--trails] [--curves] [--frame N] [--scale-ref] [--az DEG]
 blender-craft inspect build.py|file           # geometry, weights, and motion: pops, flips, seams, sliding feet, parts that separate
 blender-craft reel build.py --to out.mp4 [--az DEG]  # a film for the person: studio, slow orbit, motion blur, looped
-blender-craft export build.py|file.blend --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip NAME]]
+blender-craft export <file|script> --to out.glb|.fbx|.obj [--for roblox [--studs] [--clip NAME]] [--for web [--bake-ao] [--ktx2] [--meshopt] [--lod 0.15]]
+blender-craft sculpt <image.png> --to out.glb [--height M|--max-dim M] [--tris N] [--seeds 1234,7,99] [--backend local|fal]
 blender-craft sprites build.py [--profile sprites.json] [--clips a,b] [--frames N|a=keys] [--facings 8|16|1] [--mirror] [--tile [--variants N]]
                        [--zoom [clip/facing/frame]] [--with other.json] [--to dir]
                                                # isometric 2D sprite sheets: atlas JSON, team mask, shadows, checks, previews
@@ -36,8 +37,16 @@ Scripts can `import craft`, a kit of helpers that work headless (`~/dev/blender-
 module docstrings): `scene` (reset, camera, parent, bounds, points, turn), `mesh` (box, cylinder, lathe, sweep, extrude,
 loft, stone, plank, handmade, bend, twist, drape, banner, sack, finish, smooth, mirror, array, boolean, displace, uv, curvature), `mat` (pbr, vary, bumps, grain, wear, glass,
 emit, toon, PALETTE), `light` (studio, sun, sky, hdri, ground, sweep_world), `anim` (clip, key, pose, loop, wobble, bake, bake_clips),
-`rig` (armature, axes, biped with builds, measure, skin, attach, place, ik, stretch, legs), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
+`rig` (armature, axes, biped with builds, measure, skin, attach, place, ik, stretch, legs), `bake` (unwrap_ao, Cycles ao, wire_gltf_ao), `assets` (Poly Haven textures, HDRIs, models), `render` (setup,
 still), `iso` (the game's sprite profile, clip settings, tiles). `~/dev/blender-craft/examples/` has worked scripts; read the closest one before starting.
+
+## Choose the build path
+
+Pick the right path up front (or mix them in one script):
+
+- **Organic / sculptural / characters / creatures / ornate props** → generate a clean isolated studio reference photo first, inspect the image, then run `blender-craft sculpt` (multi-seed IoU ranking + cleanup + `look` + `inspect`). Check **side, back, and top** tiles for depth lumps before accepting. See `references/ai-sculpt.md`.
+- **Hard-surface / geometric / architectural / modular / atlas-variant props** → script in Blender with `craft` + Poly Haven textures (exact dimensions, crisp bevels, clean UVs, instancing).
+- **Hybrid** (e.g. a vehicle with an organic driver, or a sculpted creature holding a crisp weapon) → `sculpt` the organic piece, script the hard-surface piece, and assemble via `--post` or `craft.load`.
 
 ## The loop
 
@@ -151,6 +160,18 @@ readability at 1x: silhouette, value contrast between parts, team colour on big 
 row: the raw sheet's `Team` grey looks cream). The -Y face is the lit one, so doors and counters go on -Y (`scene.turn`
 if they ended up elsewhere). Model for the hand-made look too (irregular shapes, chunky silhouettes, a chosen colour per
 part) and hold key poses (`frames="keys"`; an IK walk is keyed on every frame, so give it a count instead).
+
+## AI sculpt
+
+For turning reference photos (or raw generated meshes) into normalized, game-ready assets, read `references/ai-sculpt.md`. Use `blender-craft sculpt --setup` once to link the Hunyuan3D-2 runtime (or `--backend fal` with `FAL_KEY` for cloud PBR-textured meshes). Always inspect the generated `look` sheet from the side, back, and top before accepting—a high front silhouette IoU can still hide depth distortion.
+
+## Web / three.js
+
+For web games and Three.js, export with `--for web`:
+```sh
+blender-craft export build.py --to out/prop.glb --for web --bake-ao --ktx2 --meshopt --lod 0.15
+```
+This bakes Cycles AO onto `UV1`, compresses textures to KTX2 (keeping `prop.preview.glb` for Blender `look`), generates `prop_lod1.glb`, applies Meshopt compression, and writes `prop.meta.json` (size in metres, `on_ground`, meshes, tris, and `EMPTY` socket positions). See `references/export.md`.
 
 ## Roblox
 
